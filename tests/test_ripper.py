@@ -27,3 +27,22 @@ def test_rip_from_aiff_source(tmp_path, make_audio, fmt):
         assert audio["title"] == ["Erster Titel"]
         assert audio["album"] == ["Testalbum"]
     assert progress[-1] == 1.0
+
+
+def test_oga_falls_back_to_builtin_vorbis_encoder(tmp_path, make_audio, monkeypatch):
+    """Ohne libvorbis (z. B. Homebrew) wird FFmpegs eingebauter Vorbis-Encoder verwendet."""
+    import dataclasses
+    import mutagen
+
+    from mediaverse.core import ripper
+
+    broken = dataclasses.replace(ripper.FORMATS["oga"], codec="libvorbis_fehlt", ffmpeg_codec="libvorbis_fehlt")
+    monkeypatch.setitem(ripper.FORMATS, "oga", broken)
+    src = make_audio("cd/1 Audio Track.aiff", seconds=2)
+    track = CdTrack(1, 150, 150, title="Ersatz", source_file=str(src))
+    info = CdInfo(1, 1, 300, [track], album="A", artist="B")
+    target = tmp_path / "out" / "01.oga"
+    rip_track(info, track, "", target, "oga", "medium")
+    audio = mutagen.File(str(target), easy=True)
+    assert audio["title"] == ["Ersatz"]
+    assert 1.5 < audio.info.length < 2.5

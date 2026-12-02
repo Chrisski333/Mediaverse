@@ -35,6 +35,12 @@ class RipFormat:
     ffmpeg_codec: str
     lossless: bool
     qualities: dict[str, str]  # Name → Bitrate (leer bei verlustfrei)
+    # Ersatz, falls der bevorzugte Encoder fehlt (z. B. libvorbis in Homebrew-Builds):
+    # FFmpegs eingebauter, als experimentell markierter Vorbis-Encoder
+    fallback_codec: str = ""
+
+    def codecs(self) -> list[str]:
+        return [self.codec] + ([self.fallback_codec] if self.fallback_codec else [])
 
 
 FORMATS: dict[str, RipFormat] = {
@@ -43,7 +49,7 @@ FORMATS: dict[str, RipFormat] = {
     "m4a": RipFormat("m4a", "AAC (.m4a)", "m4a", "ipod", "aac", "aac", False,
                      {"low": "128k", "medium": "192k", "high": "256k", "best": "320k"}),
     "oga": RipFormat("oga", "Ogg Vorbis (.oga)", "oga", "ogg", "libvorbis", "libvorbis", False,
-                     {"low": "128k", "medium": "192k", "high": "256k", "best": "320k"}),
+                     {"low": "128k", "medium": "192k", "high": "256k", "best": "320k"}, "vorbis"),
     "flac": RipFormat("flac", "FLAC – verlustfrei (.flac)", "flac", "flac", "flac", "flac", True, {}),
     "wav": RipFormat("wav", "WAV – unkomprimiert (.wav)", "wav", "wav", "pcm_s16le", "pcm_s16le", True, {}),
 }
@@ -164,16 +170,20 @@ def encode_with_mpv(source: str, target: Path, fmt: RipFormat, bitrate: str,
                     options: dict | None = None,
                     progress: Callable[[float], None] | None = None,
                     cancel: threading.Event | None = None,
-                    expected_duration: float | None = None) -> None:
+                    expected_duration: float | None = None,
+                    codec: str | None = None) -> None:
     mpv = load_mpv()
     if mpv is None:
         raise RuntimeError("libmpv ist nicht verfügbar")
     opts = {
         "vo": "null", "vid": "no", "sid": "no", "o": str(target), "of": fmt.muxer,
-        "oac": fmt.codec, "ocopy_metadata": "no", "audio_display": "no",
+        "oac": codec or fmt.codec, "ocopy_metadata": "no", "audio_display": "no",
     }
-    if bitrate:
-        opts["oacopts"] = f"b={bitrate}"
+    encoder_opts = [f"b={bitrate}"] if bitrate else []
+    if (codec or fmt.codec) == fmt.fallback_codec:
+        encoder_opts.append("strict=-2")   # experimenteller Encoder
+    if encoder_opts:
+        opts["oacopts"] = ",".join(encoder_opts)
     if options:
         opts.update(options)
     player = mpv.MPV(**opts)
@@ -215,11 +225,20 @@ def encode_with_ffmpeg(source: Path, target: Path, fmt: RipFormat, bitrate: str)
     exe = shutil.which("ffmpeg")
     if not exe:
         raise RuntimeError("ffmpeg nicht gefunden")
-    cmd = [exe, "-y", "-loglevel", "error", "-i", str(source), "-vn", "-c:a", fmt.ffmpeg_codec]
-    if bitrate:
-        cmd += ["-b:a", bitrate]
-    cmd += ["-f", fmt.muxer, str(target)]
-    subprocess.run(cmd, check=True, timeout=3600, creationflags=NO_WINDOW)
+    last_error: Exception | None = None
+    for codec in [fmt.ffmpeg_codec] + ([fmt.fallback_codec] if fmt.fallback_codec else []):
+        cmd = [exe, "-y", "-loglevel", "error", "-i", str(source), "-vn", "-c:a", codec]
+        if codec == fmt.fallback_codec:
+            cmd += ["-strict", "-2"]
+        if bitrate:
+            cmd += ["-b:a", bitrate]
+        cmd += ["-f", fmt.muxer, str(target)]
+        try:
+            subprocess.run(cmd, check=True, timeout=3600, creationflags=NO_WINDOW)
+            return
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+    raise RuntimeError(f"ffmpeg konnte nicht nach {fmt.label} kodieren") from last_error
 
 
 def _extract_cdparanoia(device: str, number: int, target: Path, cancel: threading.Event | None) -> bool:
@@ -271,7 +290,18 @@ def rip_track(
             start = (track.offset - info.tracks[0].offset) / 75.0
             options = {"cdrom_device": device, "start": start, "end": start + track.duration}
         try:
-            encode_with_mpv(source, tmp_target, fmt, bitrate, options, progress, cancel, track.duration)
+            encoded = False
+            for i, codec in enumerate(fmt.codecs()):
+                try:
+                    encode_with_mpv(source, tmp_target, fmt, bitrate, options, progress, cancel,
+                                    track.duration, codec=codec)
+                    encoded = True
+                    break
+                except RuntimeError:
+                    if i == len(fmt.codecs()) - 1:
+                        raise
+            if not encoded:
+                raise RuntimeError("Kodierung fehlgeschlagen")
         except RipCancelled:
             tmp_target.unlink(missing_ok=True)
             raise
