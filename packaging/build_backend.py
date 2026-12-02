@@ -1,18 +1,19 @@
-"""Erstellt eine eigenständige App mit PyInstaller.
+"""Baut das Python-Backend als eigenständiges Programm (PyInstaller) für die Electron-App.
 
-    python packaging/build.py [--libmpv PFAD]
+    python packaging/build_backend.py [--libmpv PFAD]
 
-libmpv wird automatisch gesucht (bzw. per --libmpv angegeben) und in das Paket kopiert:
+Ergebnis: dist-backend/mediaverse-backend/ – electron-builder packt diesen Ordner als
+``resources/backend`` in die App. libmpv wird automatisch gesucht (bzw. per --libmpv
+angegeben) und mitgeliefert:
   * Windows: libmpv-2.dll (z. B. aus den „mpv-dev“-Archiven von shinchiro)
   * macOS:   libmpv.2.dylib aus Homebrew (brew install mpv)
-  * Linux:   libmpv.so.2 wird üblicherweise vom System bereitgestellt
+  * Linux:   libmpv.so.2 wird üblicherweise vom System bereitgestellt (Paket libmpv2)
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes.util
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,25 +33,20 @@ def find_libmpv() -> Path | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--libmpv", type=Path, help="Pfad zur libmpv-Bibliothek, die mitgeliefert werden soll")
-    ap.add_argument("--onefile", action="store_true", help="Eine einzelne ausführbare Datei erzeugen")
+    ap.add_argument("--libmpv", type=Path, help="libmpv-Bibliothek, die mitgeliefert werden soll")
     args = ap.parse_args()
-
     sep = ";" if sys.platform == "win32" else ":"
-    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
-           "--name", "Mediaverse Player", "--collect-submodules", "mediaverse",
-           "--hidden-import", "mpv", "--exclude-module", "tkinter"]
-    if args.onefile:
-        cmd.append("--onefile")
-    if sys.platform == "darwin":
-        cmd += ["--osx-bundle-identifier", "org.mediaverse.player"]
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--console",
+           "--name", "mediaverse-backend", "--distpath", str(ROOT / "dist-backend"),
+           "--workpath", str(ROOT / "build" / "pyinstaller"), "--specpath", str(ROOT / "build"),
+           "--collect-submodules", "mediaverse", "--paths", str(ROOT), "--hidden-import", "mpv", "--exclude-module", "tkinter"]
     lib = args.libmpv or find_libmpv()
     if lib and sys.platform in ("win32", "darwin"):
         cmd += ["--add-binary", f"{lib}{sep}."]
         print(f"libmpv wird eingebunden: {lib}")
     elif sys.platform in ("win32", "darwin"):
         print("WARNUNG: libmpv nicht gefunden – die App benötigt sie zur Laufzeit.", file=sys.stderr)
-    cmd.append(str(ROOT / "mediaverse" / "__main__.py"))
+    cmd.append(str(ROOT / "packaging" / "backend_entry.py"))
     print(" ".join(cmd))
     return subprocess.call(cmd, cwd=ROOT)
 

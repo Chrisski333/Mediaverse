@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  backend-tests:
     strategy:
       fail-fast: false
       matrix:
@@ -19,19 +19,36 @@ jobs:
           python-version: "3.12"
       - name: Systempakete (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg libegl1 libxkbcommon0
+        run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg
       - name: Systempakete (macOS)
         if: runner.os == 'macOS'
         run: brew install mpv ffmpeg
       - run: pip install -r requirements.txt pytest
-      - name: Tests
-        run: python -m pytest -q
+      - run: python -m pytest -q
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Systempakete
+        run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg xvfb dvdauthor
+      - run: pip install -r requirements.txt
+      - run: npm ci
+      - name: End-to-End-Test der Electron-App
+        run: xvfb-run -a node tests/e2e/smoke.js
         env:
-          QT_QPA_PLATFORM: offscreen
+          MEDIAVERSE_MPV_OPTS: ao=null
 
   build:
     if: github.event_name == 'workflow_dispatch'
-    needs: test
+    needs: [backend-tests, e2e]
     strategy:
       fail-fast: false
       matrix:
@@ -42,16 +59,42 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: libmpv (macOS)
-        if: runner.os == 'macOS'
-        run: brew install mpv
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
       - name: libmpv (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libmpv2
+      - name: libmpv (macOS)
+        if: runner.os == 'macOS'
+        run: brew install mpv
+      - name: libmpv (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LIBMPV_URL: ${{ vars.LIBMPV_WINDOWS_URL }}
+        run: |
+          if (-not $env:LIBMPV_URL) {
+            Write-Warning "Repository-Variable LIBMPV_WINDOWS_URL ist nicht gesetzt (Link zu einem mpv-dev-x86_64-*.7z) – Build ohne libmpv."
+            exit 0
+          }
+          Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile libmpv.7z
+          7z e libmpv.7z libmpv-2.dll -olib -y
       - run: pip install -r requirements.txt pyinstaller
-      - name: Paket bauen
-        run: python packaging/build.py
+      - name: Backend bauen
+        run: python packaging/build_backend.py
+      - run: npm ci
+      - name: App paketieren
+        run: npx electron-builder --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - uses: actions/upload-artifact@v4
         with:
           name: mediaverse-${{ runner.os }}
-          path: dist/
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb

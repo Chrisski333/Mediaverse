@@ -1,0 +1,67 @@
+{
+  "name": "mediaverse-player",
+  "productName": "Mediaverse Player",
+  "version": "0.2.0",
+  "description": "Plattformübergreifender Media-Player für Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:backend": "python packaging/build_backend.py",
+    "dist": "electron-builder",
+    "test:e2e": "node tests/e2e/smoke.js"
+  },
+  "dependencies": {
+    "hls.js": "1.5.17"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8",
+    "playwright": "1.63.0"
+  },
+  "build": {
+    "appId": "org.mediaverse.player",
+    "productName": "Mediaverse Player",
+    "files": [
+      "electron/**",
+      "renderer/**",
+      "node_modules/hls.js/dist/hls.min.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-backend/mediaverse-backend",
+        "to": "backend"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.music"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "AudioVideo",
+      "desktop": {
+        "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
+      }
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

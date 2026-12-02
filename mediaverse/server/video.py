@@ -1,0 +1,339 @@
+"""Video für die Electron-Oberfläche: Analyse, Direktwiedergabe oder Live-Umwandlung.
+
+Chromium (und damit Electron) spielt nur wenige Formate selbst ab (MP4/WebM mit
+H.264/VP9/AV1, AAC/MP3/Opus). Alles andere – MKV/AVI/WMV, AC3/DTS-Ton, MPEG-2,
+DVDs (dvd://), Blu-rays (bd://), Untertitel – wird hier mit libmpv (bzw. ffmpeg
+für reines Umpacken) live in fragmentiertes MP4 (H.264/AAC) umgewandelt.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Callable
+
+from mediaverse.core.mpv_backend import load_mpv
+from mediaverse.core.proc import NO_WINDOW
+from mediaverse.paths import data_dir
+from mediaverse.server.audio import extra_mpv_options
+
+DIRECT_VIDEO = {"h264", "vp8", "vp9", "av1"}
+DIRECT_AUDIO = {"aac", "mp3", "opus", "vorbis", "flac"}
+MP4_FORMATS = {"mov,mp4,m4a,3gp,3g2,mj2", "mp4", "mov"}
+WEBM_FORMATS = {"matroska,webm", "webm"}
+MP4_EXTS = {".mp4", ".m4v", ".mov"}
+WEBM_EXTS = {".webm"}
+
+FRAG_MP4 = "movflags=+frag_keyframe+empty_moov+default_base_moof"
+
+
+# --------------------------------------------------------------------------- Analyse
+
+def probe(url: str, options: dict | None = None, timeout: float = 25.0) -> dict:
+    """Liest Spuren, Dauer, Kapitel und Disc-Titel mit libmpv."""
+    mpv_mod = load_mpv()
+    if mpv_mod is None:
+        raise RuntimeError("libmpv nicht verfügbar")
+    opts = {"vo": "null", "ao": "null", "pause": "yes", "ytdl": "no", "idle": "yes",
+            "user_agent": "Mediaverse Player"}
+    for key, value in (options or {}).items():
+        opts[key.replace("-", "_")] = str(value)
+    loaded = threading.Event()
+    failed: list[str] = []
+    log: list[str] = []
+    player = mpv_mod.MPV(log_handler=lambda level, prefix, text: level in ("error", "fatal")
+                         and log.append(f"{prefix}: {text.strip()}"), loglevel="error", **opts)
+    try:
+        @player.event_callback("file-loaded")
+        def _ok(_e):  # noqa: ANN001
+            loaded.set()
+
+        @player.event_callback("end-file")
+        def _end(event):  # noqa: ANN001
+            if getattr(getattr(event, "data", None), "reason", 0) == 4:
+                failed.append("Medium konnte nicht geöffnet werden")
+            loaded.set()
+
+        player.play(url)
+        if not loaded.wait(timeout):
+            raise TimeoutError("Zeitüberschreitung beim Öffnen des Mediums")
+        if failed:
+            raise RuntimeError(failed[0] + (f" ({" | ".join(log[-4:])})" if log else ""))
+
+        def get(name, default=None):  # noqa: ANN001, ANN202
+            try:
+                value = getattr(player, name.replace("-", "_"))
+                return default if value is None else value
+            except Exception:
+                return default
+
+        tracks = [
+            {k: t.get(k) for k in ("id", "type", "lang", "title", "codec", "default", "external",
+                                   "albumart", "demux-w", "demux-h", "demux-channel-count")}
+            for t in get("track-list", [])
+        ]
+        titles = []
+        for t in get("disc-title-list", []) or []:
+            titles.append({"id": t.get("id"), "length": t.get("length")})
+        info = {
+            "duration": get("duration"),
+            "format": get("file-format", ""),
+            "tracks": tracks,
+            "chapters": [{"title": c.get("title"), "time": c.get("time")} for c in get("chapter-list", [])],
+            "disc_titles": int(get("disc-titles", 0) or 0),
+            "disc_title": get("disc-title"),
+            "disc_title_list": titles,
+            "seekable": bool(get("seekable", False)),
+        }
+    finally:
+        try:
+            player.terminate()
+        except Exception:
+            pass
+    info["direct"] = direct_playable(url, info)
+    video = [t for t in info["tracks"] if t["type"] == "video" and not t.get("albumart")]
+    info["has_video"] = bool(video)
+    info["video_codec"] = video[0]["codec"] if video else None
+    return info
+
+
+def direct_playable(url: str, info: dict) -> bool:
+    """True, wenn Chromium die Quelle ohne Umwandlung abspielen kann."""
+    if url.startswith(("dvd://", "bd://", "cdda://")):
+        return False
+    ext = Path(url.split("?", 1)[0]).suffix.lower()
+    fmt = (info.get("format") or "").lower()
+    video = [t for t in info["tracks"] if t["type"] == "video" and not t.get("albumart")]
+    audio = [t for t in info["tracks"] if t["type"] == "audio"]
+    if len(video) != 1 or len(audio) > 1:
+        return False  # mehrere Tonspuren lassen sich nur über die Umwandlung wählen
+    vcodec = (video[0].get("codec") or "").lower()
+    acodec = (audio[0].get("codec") or "").lower() if audio else ""
+    if vcodec not in DIRECT_VIDEO or (acodec and acodec not in DIRECT_AUDIO):
+        return False
+    if ext in MP4_EXTS or fmt in MP4_FORMATS:
+        return vcodec in {"h264", "av1", "vp9"}
+    if ext in WEBM_EXTS or (fmt in WEBM_FORMATS and ext == ".webm"):
+        return vcodec in {"vp8", "vp9", "av1"} and acodec in {"", "opus", "vorbis"}
+    return False
+
+
+# --------------------------------------------------------------------------- Umwandlung
+
+class TranscodeSessions:
+    """Merkt sich angeforderte Umwandlungen; der Stream startet beim Abruf."""
+
+    def __init__(self) -> None:
+        self._specs: dict[str, dict] = {}
+        self._active: dict[str, Callable[[], None]] = {}
+        self._lock = threading.Lock()
+
+    def create(self, spec: dict) -> str:
+        sid = uuid.uuid4().hex
+        with self._lock:
+            self._specs[sid] = spec
+            if len(self._specs) > 50:
+                for old in list(self._specs)[:-50]:
+                    self._specs.pop(old, None)
+        return sid
+
+    def get(self, sid: str) -> dict | None:
+        with self._lock:
+            return self._specs.get(sid)
+
+    def stop_all(self) -> None:
+        with self._lock:
+            stoppers = list(self._active.values())
+        for stop in stoppers:
+            stop()
+
+    def register(self, sid: str, stop: Callable[[], None]) -> None:
+        with self._lock:
+            self._active[sid] = stop
+
+    def unregister(self, sid: str) -> None:
+        with self._lock:
+            self._active.pop(sid, None)
+
+
+def _ffmpeg_remux_cmd(spec: dict) -> list[str] | None:
+    """Nur Ton umwandeln, H.264-Video unverändert übernehmen (spart viel Rechenzeit)."""
+    exe = shutil.which("ffmpeg")
+    url = spec["url"]
+    if not exe or spec.get("sid") not in (None, "no") or spec.get("video_codec") != "h264":
+        return None
+    if url.startswith(("dvd://", "bd://", "cdda://")):
+        return None
+    cmd = [exe, "-nostdin", "-loglevel", "error"]
+    if spec.get("start"):
+        cmd += ["-ss", f"{float(spec['start']):.3f}"]
+    cmd += ["-i", url, "-map", "0:v:0"]
+    aid = spec.get("aid")
+    if aid not in (None, "no", "auto"):
+        cmd += ["-map", f"0:a:{int(aid) - 1}?"]
+    else:
+        cmd += ["-map", "0:a:0?"]
+    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
+            "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
+    return cmd
+
+
+def _mpv_encode_options(spec: dict, port: int) -> dict:
+    opts = {
+        "o": f"tcp://127.0.0.1:{port}",
+        "of": "mp4",
+        "ofopts": FRAG_MP4,
+        "ovc": "libx264",
+        "ovcopts": "preset=veryfast,crf=21,profile=high",
+        "oac": "aac",
+        "oacopts": "b=192k",
+        "audio_channels": "stereo",
+        "audio_samplerate": "48000",
+        "ytdl": "no",
+        "idle": "once",        # nach dem Titel beendet sich mpv und schließt die Ausgabe sauber ab
+        "vf": "lavfi=[scale=w='min(iw,1920)':h=-2:flags=bicubic,format=yuv420p]",
+        "user_agent": "Mediaverse Player",
+        "sub_auto": "fuzzy",
+    }
+    for key, value in (spec.get("options") or {}).items():
+        if key in ("start", "end"):
+            continue
+        opts[key.replace("-", "_")] = str(value)
+    if spec.get("start"):
+        opts["start"] = f"{float(spec['start']):.3f}"
+    if spec.get("chapter") is not None:
+        opts["start"] = f"#{int(spec['chapter']) + 1}"
+    opts["aid"] = str(spec.get("aid") or "auto")
+    opts["sid"] = str(spec.get("sid") or "no")
+    if spec.get("kind") in ("dvd", "bluray", "tv"):
+        opts["deinterlace"] = "yes"
+    opts.update({k: v for k, v in extra_mpv_options().items() if k not in ("ao", "vo")})
+    return opts
+
+
+def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: TranscodeSessions,
+                     session_id: str) -> None:
+    """Schreibt den umgewandelten Datenstrom über ``write``, bis der Client trennt."""
+    sessions.stop_all()   # nur eine Umwandlung gleichzeitig (z. B. nach dem Spulen)
+    stop_event = threading.Event()
+    cmd = _ffmpeg_remux_cmd(spec)
+    if cmd:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+        def stop_proc() -> None:
+            stop_event.set()
+            if proc.poll() is None:
+                proc.kill()
+
+        sessions.register(session_id, stop_proc)
+        try:
+            while not stop_event.is_set():
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                write(chunk)
+        finally:
+            stop_proc()
+            sessions.unregister(session_id)
+        return
+
+    mpv_mod = load_mpv()
+    if mpv_mod is None:
+        raise RuntimeError("libmpv nicht verfügbar")
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    server.settimeout(0.3)
+    port = server.getsockname()[1]
+    player = mpv_mod.MPV(**_mpv_encode_options(spec, port))
+    conn: socket.socket | None = None
+
+    def stop_mpv() -> None:
+        stop_event.set()
+        try:
+            player.terminate()
+        except Exception:
+            pass
+
+    ended = threading.Event()
+
+    @player.event_callback("end-file")
+    def _ended(_event):  # noqa: ANN001
+        ended.set()
+
+    sessions.register(session_id, stop_mpv)
+    try:
+        player.play(spec["url"])
+        deadline = time.monotonic() + 60
+        while conn is None:
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                if ended.is_set() or stop_event.is_set() or time.monotonic() > deadline:
+                    raise RuntimeError("Umwandlung konnte nicht gestartet werden") from None
+        conn.settimeout(1.0)
+        while not stop_event.is_set():
+            try:
+                chunk = conn.recv(65536)
+            except socket.timeout:
+                if getattr(player, "core_shutdown", False):
+                    break
+                continue
+            if not chunk:
+                break
+            write(chunk)
+    finally:
+        for s in (conn, server):
+            try:
+                if s is not None:
+                    s.close()
+            except OSError:
+                pass
+        stop_mpv()
+        sessions.unregister(session_id)
+
+
+# --------------------------------------------------------------------------- Vorschaubilder
+
+def thumbnail(video: str, duration: float | None) -> Path | None:
+    d = data_dir() / "thumbs"
+    d.mkdir(exist_ok=True)
+    target = d / (hashlib.sha1(video.encode("utf-8")).hexdigest() + ".jpg")
+    if target.exists():
+        return target
+    pos = min(30.0, (duration or 0) * 0.1)
+    exe = shutil.which("ffmpeg")
+    if exe:
+        try:
+            subprocess.run([exe, "-loglevel", "error", "-y", "-ss", f"{pos:.1f}", "-i", video,
+                            "-frames:v", "1", "-vf", "scale=384:-2", str(target)],
+                           timeout=30, check=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return target if target.exists() else None
+    mpv_mod = load_mpv()
+    if mpv_mod is None:
+        return None
+    with tempfile.TemporaryDirectory(prefix="mediaverse-thumb-") as tmp:
+        try:
+            player = mpv_mod.MPV(vo="image", ao="null", frames="1", start=f"{pos:.1f}",
+                                 vo_image_outdir=tmp, vo_image_format="jpg", vf="scale=384:-2",
+                                 audio="no", sid="no")
+            player.play(video)
+            player.wait_for_playback(timeout=30)
+            player.terminate()
+        except Exception:
+            return None
+        files = sorted(Path(tmp).glob("*.jpg"))
+        if files:
+            shutil.copy(files[0], target)
+            return target
+    return None

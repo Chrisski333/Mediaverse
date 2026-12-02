@@ -9,3 +9,5 @@ venv/
 *.dll
 *.dylib
 libmpv*.so*
+node_modules/
+dist-backend/

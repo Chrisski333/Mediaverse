@@ -1,0 +1,86 @@
+// Einstellungsdialog.
+import * as api from './api.js';
+import { modal } from './components.js';
+import { icon } from './icons.js';
+import { esc, h } from './util.js';
+
+export async function openSettings(ctx) {
+  const st = ctx.state;
+  const s = st.settings;
+  const folders = [...(s.library_folders || [])];
+  const body = h(`<div>
+    <div class="tabs" style="padding:0 0 8px">
+      <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung</button>
+      <button class="tab" data-t="rip">CD rippen</button></div>
+    <div data-p="lib">
+      <p class="hint">Diese Ordner werden nach Musik und Videos durchsucht:</p>
+      <div class="folder-list"></div>
+      <div class="actions" style="justify-content:flex-start;margin-top:8px">
+        <button class="btn" data-a="add">${icon('add')}Ordner hinzufügen …</button>
+        <button class="btn" data-a="remove">Entfernen</button></div>
+    </div>
+    <div data-p="play" hidden>
+      <label class="field">Erscheinungsbild</label>
+      <select data-k="theme"><option value="system">Wie System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select>
+    </div>
+    <div data-p="rip" hidden>
+      <label class="field">Standardformat</label>
+      <select data-k="rip_format">${st.rip_formats.map((f) => `<option value="${f.key}">${esc(f.label)}</option>`).join('')}</select>
+      <label class="field">Qualität</label>
+      <select data-k="rip_quality">${Object.entries(st.rip_qualities).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select>
+      <label class="field">Zielordner</label>
+      <div style="display:flex;gap:8px"><input type="text" data-k="rip_folder"><button class="btn" data-a="ripdir">…</button></div>
+      <label class="field">Dateiname</label><input type="text" data-k="rip_template">
+      <p class="hint">Platzhalter: {albumartist} {artist} {album} {title} {track:02d} {year} {genre}</p>
+      <label class="check"><input type="checkbox" data-k="musicbrainz_lookup">Titelinformationen automatisch bei MusicBrainz suchen</label>
+      <label class="check"><input type="checkbox" data-k="rip_add_to_library">Gerippte Titel zur Mediathek hinzufügen</label>
+      <label class="check"><input type="checkbox" data-k="rip_eject_when_done">CD nach dem Rippen auswerfen</label>
+    </div></div>`);
+  const list = body.querySelector('.folder-list');
+  let selected = -1;
+  const renderFolders = () => {
+    list.innerHTML = folders.map((f, i) => `<div class="list-item${i === selected ? ' active' : ''}" data-i="${i}">${icon('folder')}<span>${esc(f)}</span></div>`).join('')
+      || '<p class="hint" style="padding:8px">Noch keine Ordner.</p>';
+  };
+  renderFolders();
+  list.addEventListener('click', (e) => { const it = e.target.closest('[data-i]'); if (it) { selected = Number(it.dataset.i); renderFolders(); } });
+  for (const el of body.querySelectorAll('[data-k]')) {
+    const v = s[el.dataset.k];
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
+  }
+  body.addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-t]')?.dataset.t;
+    if (t) {
+      for (const b of body.querySelectorAll('.tab')) b.classList.toggle('active', b.dataset.t === t);
+      for (const p of body.querySelectorAll('[data-p]')) p.hidden = p.dataset.p !== t;
+    }
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'add') {
+      const paths = await window.native.openDialog({ directory: true, title: 'Ordner zur Mediathek hinzufügen' });
+      for (const p of paths) if (!folders.includes(p)) folders.push(p);
+      renderFolders();
+    }
+    if (a === 'remove' && selected >= 0) { folders.splice(selected, 1); selected = -1; renderFolders(); }
+    if (a === 'ripdir') {
+      const inp = body.querySelector('[data-k="rip_folder"]');
+      const paths = await window.native.openDialog({ directory: true, title: 'Zielordner', defaultPath: inp.value });
+      if (paths.length) inp.value = paths[0];
+    }
+  });
+  const result = await modal({
+    title: 'Einstellungen', body, large: true,
+    buttons: [{ label: 'Abbrechen', value: null }, {
+      label: 'Übernehmen', primary: true,
+      collect: (b) => {
+        const values = { library_folders: folders };
+        for (const el of b.querySelectorAll('[data-k]')) values[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
+        return values;
+      },
+    }],
+  });
+  if (!result) return;
+  const newState = await api.post('/api/settings', { values: result });
+  Object.assign(ctx.state, newState);
+  ctx.applyTheme();
+  ctx.refreshLibrary();
+}

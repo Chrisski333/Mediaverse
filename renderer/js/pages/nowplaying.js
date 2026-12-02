@@ -1,0 +1,161 @@
+// „Aktuelle Wiedergabe“: großes Cover bzw. Video, Spur-/Kapitelwahl und Warteschlange.
+import { coverHtml, menuButton, showMenu } from '../components.js';
+import { icon } from '../icons.js';
+import { esc, formatDuration, h } from '../util.js';
+
+function trackLabel(t) {
+  const bits = [];
+  if (t.title) bits.push(t.title);
+  if (t.lang) bits.push(`[${t.lang}]`);
+  if (t.codec) bits.push(`(${t.codec})`);
+  return bits.join(' ') || `Spur ${t.id}`;
+}
+
+export class NowPlayingPage {
+  constructor(ctx) {
+    this.ctx = ctx;
+    const p = ctx.player;
+    this.player = p;
+    this.el = h(`<section class="page">
+      <div class="np-toolbar">
+        <button class="btn" data-m="titles">${icon('disc')}Titel</button>
+        <button class="btn" data-m="chapters">${icon('queue')}Kapitel</button>
+        <button class="btn" data-m="audio">${icon('volume')}Audio</button>
+        <button class="btn" data-m="subs">${icon('subtitles')}Untertitel</button>
+        <button class="btn" data-m="speed">${icon('speed')}<span>Tempo 1×</span></button>
+        <span style="flex:1"></span>
+        <button class="icon-btn on" data-a="queue" title="Warteschlange ein-/ausblenden">${icon('queue')}</button>
+      </div>
+      <div class="np-body">
+        <div class="np-stage">
+          <div class="np-audio"></div>
+          <div class="np-video" hidden><div class="video-msg" hidden><div class="spinner"></div><div class="msg-text"></div></div></div>
+        </div>
+        <aside class="np-queue">
+          <header><h3>Als Nächstes</h3><button class="btn" data-a="clear">Leeren</button></header>
+          <div class="list queue-list"></div>
+        </aside>
+      </div></section>`);
+    this.audioView = this.el.querySelector('.np-audio');
+    this.videoView = this.el.querySelector('.np-video');
+    this.videoMsg = this.el.querySelector('.video-msg');
+    this.videoView.prepend(p.video.el);
+    this.queueEl = this.el.querySelector('.queue-list');
+    this.queuePanel = this.el.querySelector('.np-queue');
+    this.btn = Object.fromEntries([...this.el.querySelectorAll('[data-m]')].map((b) => [b.dataset.m, b]));
+
+    menuButton(this.btn.titles, () => this.titleMenu());
+    menuButton(this.btn.chapters, () => (p.info?.chapters || []).map((c, i) => ({
+      label: `${c.title || `Kapitel ${i + 1}`}  (${formatDuration(c.time)})`, action: () => p.selectChapter(i),
+    })));
+    menuButton(this.btn.audio, () => (p.info?.tracks || []).filter((t) => t.type === 'audio').map((t, i) => ({
+      label: trackLabel(t), checked: (p.video.aid ?? (i === 0 ? t.id : null)) === t.id, action: () => p.selectAudioTrack(t.id),
+    })));
+    menuButton(this.btn.subs, () => [
+      { label: 'Aus', checked: !p.video.sid, action: () => p.selectSubtitle(null) },
+      ...(p.info?.tracks || []).filter((t) => t.type === 'sub').map((t) => ({
+        label: trackLabel(t), checked: p.video.sid === t.id, action: () => p.selectSubtitle(t.id),
+      })),
+    ]);
+    menuButton(this.btn.speed, () => [0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => ({
+      label: `${s.toLocaleString('de')}×`, checked: p.speed === s, action: () => p.setSpeed(s),
+    })));
+
+    this.el.querySelector('[data-a="queue"]').addEventListener('click', (e) => {
+      this.queuePanel.hidden = !this.queuePanel.hidden;
+      e.currentTarget.classList.toggle('on', !this.queuePanel.hidden);
+    });
+    this.el.querySelector('[data-a="clear"]').addEventListener('click', () => p.clearQueue());
+    this.queueEl.addEventListener('dblclick', (e) => {
+      const it = e.target.closest('.queue-item');
+      if (it) p.jumpTo(Number(it.dataset.i));
+    });
+    this.queueEl.addEventListener('click', (e) => {
+      const it = e.target.closest('.queue-item');
+      if (!it) return;
+      if (!(e.ctrlKey || e.metaKey)) for (const el of this.queueEl.children) el.classList.remove('selected');
+      it.classList.toggle('selected');
+    });
+    this.queueEl.addEventListener('contextmenu', (e) => {
+      const it = e.target.closest('.queue-item');
+      if (!it) return;
+      e.preventDefault();
+      if (!it.classList.contains('selected')) {
+        for (const el of this.queueEl.children) el.classList.remove('selected');
+        it.classList.add('selected');
+      }
+      const rows = [...this.queueEl.querySelectorAll('.queue-item.selected')].map((el) => Number(el.dataset.i));
+      showMenu([
+        { label: 'Abspielen', action: () => p.jumpTo(rows[0]) },
+        { label: 'Aus Warteschlange entfernen', action: () => p.removeFromQueue(rows) },
+      ], e.clientX, e.clientY);
+    });
+    p.video.el.addEventListener('dblclick', () => ctx.toggleFullscreen());
+    p.video.el.addEventListener('click', () => p.playPause());
+
+    p.addEventListener('current', () => this.renderCurrent());
+    p.addEventListener('queue', () => this.renderQueue());
+    p.addEventListener('info', () => this.updateButtons());
+    p.addEventListener('title', (e) => this.onMediaTitle(e.detail));
+    p.addEventListener('speed', (e) => { this.btn.speed.querySelector('span').textContent = `Tempo ${e.detail.toLocaleString('de')}×`; });
+    p.addEventListener('video-status', (e) => {
+      this.videoMsg.hidden = !e.detail;
+      this.videoMsg.querySelector('.msg-text').textContent = e.detail || '';
+    });
+    this.renderCurrent();
+    this.renderQueue();
+  }
+
+  onShow() { return Promise.resolve(); }
+
+  titleMenu() {
+    const info = this.player.info || {};
+    const lengths = Object.fromEntries((info.disc_title_list || []).map((t) => [t.id, t.length]));
+    const current = /:\/\/(\d+)/.exec(this.player.current?.url || '')?.[1];
+    return Array.from({ length: info.disc_titles || 0 }, (_, i) => ({
+      label: `Titel ${i + 1}${lengths[i] ? `  (${formatDuration(lengths[i])})` : ''}`,
+      checked: current != null ? Number(current) === i : info.disc_title === i,
+      action: () => this.player.selectDiscTitle(i),
+    }));
+  }
+
+  renderCurrent() {
+    const item = this.player.current;
+    const video = this.player.isVideo && !!item;
+    this.videoView.hidden = !video;
+    this.audioView.hidden = video;
+    this.audioView.innerHTML = `${coverHtml(item?.cover, item?.kind || 'music')}
+      <h1>${esc(item ? (item.title || item.display_title) : 'Nichts wird abgespielt')}</h1>
+      <div class="artist">${esc(item?.artist || '')}</div>
+      <div class="album">${esc(item ? item.album : 'Wähle Musik, ein Video, eine Disc oder einen Sender.')}</div>`;
+    this.updateButtons();
+  }
+
+  onMediaTitle(title) {
+    const item = this.player.current;
+    if (item && ['radio', 'stream'].includes(item.kind) && title && title !== item.title) {
+      this.audioView.querySelector('.artist').textContent = title;
+    }
+  }
+
+  renderQueue() {
+    const p = this.player;
+    this.queueEl.innerHTML = p.queue.map((item, i) => `
+      <div class="queue-item${i === p.index ? ' current' : ''}" data-i="${i}" title="${esc(item.duration ? formatDuration(item.duration) : '')}">
+        ${coverHtml(item.cover, item.kind, 'qi-art')}
+        <div class="qi-text"><div class="qi-t">${i === p.index ? '▶ ' : ''}${esc(item.title || item.display_title)}</div>
+        <div class="qi-s">${esc(item.artist || item.album || '')}</div></div></div>`).join('');
+    this.queueEl.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  updateButtons() {
+    const info = this.player.info;
+    const video = this.player.isVideo;
+    const tracks = info?.tracks || [];
+    this.btn.titles.hidden = !(info?.disc_titles > 1);
+    this.btn.chapters.hidden = !(info?.chapters?.length > 1);
+    this.btn.audio.hidden = !video || tracks.filter((t) => t.type === 'audio').length < 2;
+    this.btn.subs.hidden = !video || !tracks.some((t) => t.type === 'sub');
+    this.btn.speed.hidden = !video;
+  }
+}

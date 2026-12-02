@@ -1,144 +1,151 @@
 # Mediaverse Player
 
-Ein plattformübergreifender Media-Player für **Windows, macOS und Linux**. Das Bedienkonzept
-orientiert sich am Windows Media Player (Mediathek, Disc-Wiedergabe, CDs rippen) und an Apple
-Music (Seitenleiste, Cover-Raster, große „Aktuelle Wiedergabe“).
+Ein plattformübergreifender Media-Player für **Windows, macOS und Linux** auf Basis von
+**Electron**. Das Bedienkonzept orientiert sich am Windows Media Player (Mediathek,
+Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, große
+„Aktuelle Wiedergabe“).
 
 ![Alben](docs/screenshots/alben.png)
 
-| Aktuelle Wiedergabe | Video | CD rippen |
+| Aktuelle Wiedergabe | Video mit Untertiteln | DVD |
 |---|---|---|
-| ![](docs/screenshots/wiedergabe.png) | ![](docs/screenshots/video.png) | ![](docs/screenshots/cd-rippen.png) |
+| ![](docs/screenshots/wiedergabe.png) | ![](docs/screenshots/video.png) | ![](docs/screenshots/dvd.png) |
 
 ## Funktionen
 
-1. **Audio- und Videodateien in allen gängigen Formaten abspielen**
-   MP3, AAC/M4A, FLAC, ALAC, WAV, AIFF, Ogg Vorbis/OGA, Opus, WMA, APE, MKA …
-   MP4, MKV, WebM, AVI, MOV, WMV, MPEG-TS/M2TS, FLV, OGV … sowie M3U/M3U8/PLS-Wiedergabelisten.
-   Hardware-Videodekodierung, Ton- und Untertitelspuren, Kapitel, Wiedergabetempo, Vollbild,
-   Bildschirmfotos, Drag & Drop.
-2. **DVDs und Blu-rays abspielen** – direkt vom Laufwerk, aus einem `VIDEO_TS`/`BDMV`-Ordner
-   oder aus einem ISO-Abbild. Titel, Kapitel, Tonspuren und Untertitel sind während der
-   Wiedergabe wählbar.
+1. **Audio- und Videodateien in allen gängigen Formaten**
+   MP3, AAC/M4A, FLAC, ALAC, WAV, AIFF, Ogg Vorbis/OGA, Opus, WMA, APE … sowie MP4, MKV, WebM, AVI,
+   MOV, WMV, MPEG-2/TS/M2TS, FLV … und M3U/M3U8/PLS-Wiedergabelisten. Warteschlange,
+   Zufallswiedergabe, Wiederholen, Tonspur- und Untertitelwahl, Kapitel, Wiedergabetempo,
+   Vollbild, Drag & Drop.
+2. **DVDs und Blu-rays** – vom Laufwerk, aus einem `VIDEO_TS`/`BDMV`-Ordner oder aus einem
+   ISO-Abbild, mit Titel- und Kapitelwahl.
 3. **Audio-CDs abspielen und rippen** nach **WAV, MP3, M4A (AAC), OGA (Ogg Vorbis)** und
-   zusätzlich **FLAC**. Album- und Titelinformationen inkl. Cover werden automatisch über
-   [MusicBrainz](https://musicbrainz.org) ermittelt (manuell editierbar). Qualitätsstufen
-   128–320 kbit/s, frei definierbares Dateinamensschema, Tags und Cover werden in die Dateien
-   geschrieben, gerippte Titel landen automatisch in der Mediathek.
-4. **Mediathek** – überwacht beliebige Ordner und organisiert die Dateien nach *Titel*,
-   *Alben*, *Interpreten*, *Videos* und *Zuletzt hinzugefügt*. Suche, Sortierung,
-   Wiedergabezähler, eigene Wiedergabelisten (inkl. M3U-Export), Warteschlange mit
-   „Als Nächstes abspielen“, Zufallswiedergabe und Wiederholen.
+   zusätzlich **FLAC**. Album- und Titelinformationen samt Cover kommen von
+   [MusicBrainz](https://musicbrainz.org) und lassen sich bearbeiten. Qualitätsstufen
+   128–320 kbit/s, frei wählbares Dateinamensschema, Tags und Cover in den Dateien, gerippte
+   Titel landen automatisch in der Mediathek.
+4. **Mediathek** für Ordner auf dem eigenen Computer: *Titel*, *Alben*, *Interpreten*,
+   *Videos* (mit Vorschaubildern), *Zuletzt hinzugefügt*, Suche, Sortierung, Wiedergabezähler,
+   eigene Wiedergabelisten mit M3U-Export.
 5. **Radio und Fernsehen** über frei zugängliche Streams:
    * Radio: über 40 000 Sender aus dem freien Verzeichnis [radio-browser.info](https://www.radio-browser.info),
-     filterbar nach Land, Genre und Name; Anzeige des aktuell gespielten Songs (ICY-Metadaten).
+     filterbar nach Land, Genre und Name, mit Anzeige des laufenden Titels.
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
-     [iptv-org](https://github.com/iptv-org/iptv); eigene M3U-Listen und eigene Sender-URLs möglich.
+     [iptv-org](https://github.com/iptv-org/iptv); eigene M3U-Listen und Sender-URLs möglich.
    * Favoriten für Radio- und TV-Sender.
 
-Helles und dunkles Erscheinungsbild (folgt standardmäßig dem System):
+Helles und dunkles Erscheinungsbild, standardmäßig wie im System eingestellt:
 
 ![Helles Design](docs/screenshots/hell.png)
 
-## Technik
+## Aufbau
 
-| Bereich | Umsetzung |
-|---|---|
-| Oberfläche | Python 3 + Qt 6 ([PySide6](https://doc.qt.io/qtforpython-6/)) |
-| Wiedergabe | [libmpv](https://mpv.io) über `python-mpv` – Dateien, `dvd://`, `bd://`, `cdda://`, HTTP/HLS-Streams |
-| Videoausgabe | libmpv-Render-API in einem `QOpenGLWidget` (funktioniert auf allen drei Systemen) |
-| CD rippen | Inhaltsverzeichnis per ioctl (Linux), `DeviceIoControl` (Windows) bzw. `.TOC.plist` (macOS); Kodierung mit dem Encoding-Modus von libmpv (Fallback: ffmpeg); optional `cdparanoia` unter Linux |
-| Tags | [mutagen](https://mutagen.readthedocs.io) |
-| Mediathek | SQLite |
+Chromium – und damit Electron – kann weder DVDs, Blu-rays und CDs lesen noch viele gängige
+Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die App aus zwei Teilen:
 
 ```
-mediaverse/
-├── app.py               Programmstart
-├── player.py            Wiedergabe-Steuerung (Warteschlange, Zufall, Wiederholen, mpv-Ereignisse)
-├── core/                GUI-unabhängige Logik
-│   ├── library.py       Mediathek (SQLite, Ordner-Scan, Metadaten, Wiedergabelisten)
-│   ├── discs.py         Erkennung optischer Laufwerke (CD/DVD/Blu-ray)
-│   ├── cd.py            CD-Inhaltsverzeichnis, MusicBrainz-Disc-ID und -Abfrage
-│   ├── ripper.py        Rippen nach WAV/MP3/M4A/OGA/FLAC inkl. Tags und Cover
-│   ├── streams.py       Radio-Browser-API und IPTV-Senderlisten
-│   └── playlist_files.py  M3U/PLS lesen
-└── ui/                  Qt-Oberfläche (Hauptfenster, Seiten, Player-Leiste, Video-Widget)
+┌──────────────────────── Electron ────────────────────────┐
+│ Oberfläche (HTML/CSS/JS)            <video>-Element       │
+│  Mediathek · Disc · Radio · TV       ▲ direkt (MP4/WebM)  │
+│  Warteschlange · Player-Leiste       ▲ hls.js (TV-Streams)│
+│                                      ▲ Live-Umwandlung    │
+└──────────────┬───────────────────────┼────────────────────┘
+               │ HTTP + Ereignisse (nur 127.0.0.1, mit Token)
+┌──────────────▼───────────────────────┴────────────────────┐
+│ Python-Backend                                            │
+│  Mediathek (SQLite) · Laufwerke · CD-Inhaltsverzeichnis    │
+│  MusicBrainz · Rippen · Radio-/TV-Verzeichnisse            │
+│  libmpv: Audio-Wiedergabe (Musik, CD, Radio)               │
+│  libmpv/ffmpeg: Video → fragmentiertes MP4 (H.264/AAC)     │
+└───────────────────────────────────────────────────────────┘
 ```
 
-## Installation
+* **Audio** (Musik, Audio-CD, Radio) spielt das Backend direkt mit libmpv ab – alle Formate,
+  lückenlose Übergänge.
+* **Video** zeigt die Oberfläche im `<video>`-Element:
+  * direkt, wenn Chromium das Format kann (MP4/WebM mit H.264/VP9/AV1),
+  * über **hls.js** bei HLS-Streams (die meisten TV-Sender),
+  * sonst über die **Live-Umwandlung** des Backends: libmpv wandelt die Quelle (auch `dvd://`
+    und `bd://`) fortlaufend in fragmentiertes MP4 um; Untertitel werden dabei eingebrannt.
+    Ist das Video bereits H.264 und nur der Ton inkompatibel, packt ffmpeg (falls installiert)
+    nur um, ohne das Bild neu zu kodieren.
 
-Voraussetzung ist **Python 3.10 oder neuer** sowie **libmpv**.
+```
+electron/            Hauptprozess (startet Backend, Fenster, Menü, Dateidialoge) und Preload
+renderer/            Oberfläche: index.html, css/, js/ (Player, Seiten, Bausteine)
+mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, Rippen, Radio/TV, Wiedergabelisten
+mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse und Live-Umwandlung
+packaging/           PyInstaller-Build des Backends
+tests/               pytest (Backend) und tests/e2e/smoke.js (Electron-App mit Playwright)
+```
+
+## Entwicklung starten
+
+Voraussetzungen: **Node.js 20+**, **Python 3.10+** und **libmpv**. Optional, aber empfohlen:
+**ffmpeg** (Video-Vorschaubilder, schnelleres Umpacken von H.264-Videos).
 
 ### Linux
 
 ```bash
-sudo apt install python3-venv libmpv2          # Debian/Ubuntu (Fedora: sudo dnf install mpv-libs)
+sudo apt install python3-venv libmpv2 ffmpeg
 ```
 
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
-```
-
-```bash
-python -m mediaverse
-```
-
-Optional: `ffmpeg` (Video-Vorschaubilder, Dauer von MKV-Dateien), `cdparanoia` (fehlerkorrigierendes
-Rippen), `libdvdcss2` (kopiergeschützte DVDs). Damit DVDs/CDs gelesen werden können, muss der
-Benutzer Zugriff auf `/dev/sr0` haben (üblicherweise Gruppe `cdrom`).
+Fedora: `sudo dnf install mpv-libs ffmpeg`. Für kopiergeschützte DVDs zusätzlich `libdvdcss2`,
+für fehlerkorrigierendes Rippen `cdparanoia`.
 
 ### macOS
 
 ```bash
-brew install python mpv
+brew install python node mpv ffmpeg
 ```
-
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
-```
-
-```bash
-python -m mediaverse
-```
-
-Optional: `brew install ffmpeg libdvdcss`.
 
 ### Windows
 
-1. Python von [python.org](https://www.python.org/downloads/) installieren.
-2. libmpv herunterladen, z. B. ein `mpv-dev-x86_64-….7z` von
-   [sourceforge.net/projects/mpv-player-windows/files/libmpv](https://sourceforge.net/projects/mpv-player-windows/files/libmpv/),
-   und die enthaltene `libmpv-2.dll` in den Projektordner (neben `README.md`) kopieren.
-3. In der Eingabeaufforderung:
+Python und Node.js von python.org bzw. nodejs.org installieren. libmpv herunterladen, z. B. ein
+`mpv-dev-x86_64-….7z` von
+[sourceforge.net/projects/mpv-player-windows/files/libmpv](https://sourceforge.net/projects/mpv-player-windows/files/libmpv/),
+und die enthaltene `libmpv-2.dll` in den Projektordner (neben `package.json`) legen.
+
+### Starten (alle Systeme)
 
 ```bash
-py -m venv .venv
+pip install -r requirements.txt
 ```
 
 ```bash
-.venv\Scripts\pip install -r requirements.txt
+npm install
 ```
 
 ```bash
-.venv\Scripts\python -m mediaverse
+npm start
 ```
 
-Optional: [ffmpeg](https://www.gyan.dev/ffmpeg/builds/) im `PATH` für Video-Vorschaubilder.
+Electron startet das Python-Backend automatisch (`python -m mediaverse.server`). Ein anderer
+Python-Interpreter lässt sich über die Umgebungsvariable `MEDIAVERSE_PYTHON` wählen.
 
-### Eigenständiges Programmpaket erstellen
+## Installationspakete bauen
 
 ```bash
 pip install pyinstaller
 ```
 
 ```bash
-python packaging/build.py
+npm run build:backend
 ```
 
-Das Ergebnis liegt in `dist/`. Unter Windows und macOS wird libmpv automatisch mit eingepackt,
-wenn sie gefunden wird (oder per `--libmpv PFAD` angegeben ist). Über den GitHub-Workflow
-**CI → Run workflow** werden die Pakete für alle drei Systeme gebaut. Für Linux liegt unter
-`packaging/mediaverse.desktop` ein Starter für das Anwendungsmenü bei.
+```bash
+npm run dist
+```
+
+`build:backend` erzeugt das eigenständige Backend in `dist-backend/` (unter Windows und macOS
+inklusive libmpv, sofern gefunden oder per `python packaging/build_backend.py --libmpv PFAD`
+angegeben). `dist` packt alles mit electron-builder in `dist/`: Windows-Installer (NSIS) und ZIP,
+macOS-DMG und ZIP, Linux-AppImage und DEB.
+
+Über **Actions → CI → Run workflow** baut GitHub die Pakete für alle drei Systeme. Für Windows
+muss dazu die Repository-Variable `LIBMPV_WINDOWS_URL` auf ein `mpv-dev-x86_64-*.7z`-Archiv zeigen.
+Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher eine Warnung.
 
 ## Bedienung
 
@@ -146,20 +153,17 @@ wenn sie gefunden wird (oder per `--libmpv PFAD` angegeben ist). Über den GitHu
 |---|---|
 | Leertaste | Wiedergabe / Pause |
 | ← / → | 10 Sekunden zurück / vor |
-| Strg + ← / → | Vorheriger / nächster Titel |
-| Strg + ↑ / ↓ | Lauter / leiser |
+| Strg/⌘ + ← / → | Vorheriger / nächster Titel |
+| Strg/⌘ + ↑ / ↓ | Lauter / leiser |
 | M | Stumm |
 | F, F11, Doppelklick aufs Video | Vollbild (Esc beendet) |
-| Strg + O / Strg + U | Datei / Stream-URL öffnen |
-| Strg + F | Suchen |
+| Strg/⌘ + O / U | Datei / Stream-URL öffnen |
+| Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
-| Strg + 1 … 5 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen |
+| Strg/⌘ + 1 … 5 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen |
 
-Dateien, Ordner, Wiedergabelisten und URLs lassen sich auch beim Start übergeben:
-
-```bash
-python -m mediaverse ~/Musik/Album "https://beispiel.de/stream.mp3"
-```
+Medientasten der Tastatur werden ebenfalls unterstützt. Dateien, Ordner und URLs können beim
+Start übergeben oder ins Fenster gezogen werden.
 
 Daten (Mediathek, Einstellungen, Cover-Cache) liegen unter `%APPDATA%\Mediaverse` (Windows),
 `~/Library/Application Support/Mediaverse` (macOS) bzw. `~/.local/share/mediaverse` (Linux).
@@ -169,13 +173,18 @@ Daten (Mediathek, Einstellungen, Cover-Cache) liegen unter `%APPDATA%\Mediaverse
 * **Kopierschutz:** Kommerzielle DVDs benötigen meist `libdvdcss`, Blu-rays `libaacs` samt
   Schlüsseldatei. Diese Bibliotheken werden nicht mitgeliefert; bitte die jeweils geltende
   Rechtslage beachten. Das Rippen ist für eigene CDs im Rahmen der Privatkopie gedacht.
-* **DVD-/Blu-ray-Menüs** werden von libmpv nicht unterstützt. Stattdessen startet der Hauptfilm
-  automatisch; weitere Titel und Kapitel sind über die Leiste oberhalb des Videos wählbar.
+* **DVD-/Blu-ray-Menüs** werden nicht angezeigt; der Hauptfilm startet automatisch, weitere
+  Titel und Kapitel sind wählbar.
+* **Umgewandelte Videos** (z. B. MKV mit AC3-Ton, DVDs) benötigen Rechenleistung für die
+  H.264-Kodierung. Bilder größer als Full HD werden dabei auf 1920 Pixel Breite verkleinert.
+  Beim Spulen in nicht gepufferte Bereiche startet die Umwandlung an der neuen Stelle neu.
 * **Streams:** Senderlisten stammen aus Community-Verzeichnissen. Einzelne Streams können
   zeitweise offline oder geografisch eingeschränkt sein.
-* **Plattformen:** Entwickelt und automatisiert getestet unter Linux (Wiedergabe, Videoausgabe,
-  Rippen aus Dateiquellen, Mediathek). Die Laufwerkserkennung für Windows und macOS ist
-  implementiert, aber ohne physisches Laufwerk nicht automatisiert getestet.
+* **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt
+  abspielbaren und umgewandelten Videos, Untertiteln, HLS- und Audio-Streams, einer
+  DVD-Ordnerstruktur samt Kapitelsprung, Rippen in alle Formate, Mediathek und
+  Wiedergabelisten, auch als fertig gepackte App. Die Laufwerkserkennung für Windows und
+  macOS ist implementiert, aber ohne physisches Laufwerk nicht automatisiert getestet.
 
 ## Tests
 
@@ -187,6 +196,11 @@ pip install pytest
 python -m pytest
 ```
 
-Die Tests prüfen u. a. die Mediathek, die MusicBrainz-Disc-ID (Referenzwert von libdiscid),
-das Rippen in alle Formate inkl. Tags sowie die Warteschlange des Players mit echter libmpv.
-Tests, die libmpv oder ffmpeg benötigen, werden übersprungen, wenn diese fehlen.
+```bash
+xvfb-run -a npm run test:e2e
+```
+
+Der zweite Befehl startet die echte Electron-App und spielt erzeugte Testmedien ab (benötigt
+ffmpeg und libmpv; `xvfb-run` nur unter Linux ohne Bildschirm; mit `dvdauthor` wird zusätzlich
+eine DVD getestet). Mit `SCREENSHOT_DIR=…` entstehen Bildschirmfotos aller Seiten, mit
+`E2E_EXECUTABLE=dist/linux-unpacked/mediaverse-player` wird die fertig gepackte App geprüft.

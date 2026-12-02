@@ -1,0 +1,300 @@
+// Optische Medien: DVD/Blu-ray abspielen, Audio-CD abspielen und rippen.
+import * as api from '../api.js';
+import { VirtualTable, coverHtml, emptyState, loadingState, pageHeader, toast } from '../components.js';
+import { icon } from '../icons.js';
+import { esc, formatDuration, h } from '../util.js';
+
+export class DiscPage {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.drives = [];
+    this.drive = null;
+    this.cd = null;
+    this.ripping = false;
+    this.pollTimer = null;
+    this.el = h('<section class="page"></section>');
+    this.header = pageHeader('Disc', 'CDs, DVDs und Blu-rays abspielen und CDs rippen');
+    this.select = h('<select style="min-width:300px"></select>');
+    this.select.addEventListener('change', () => this.showDrive(this.drives[this.select.selectedIndex] || null));
+    this.header.add(this.select);
+    this.header.button('Aktualisieren', 'refresh', { onClick: () => this.loadDrives(true) });
+    this.header.button('Auswerfen', 'eject', { onClick: () => this.eject() });
+    this.body = h('<div class="page"></div>');
+    this.el.append(this.header.el, this.body);
+
+    api.on('rip.progress', (d) => this.onRipProgress(d));
+    api.on('rip.finished', (d) => this.onRipFinished(d));
+  }
+
+  onShow() {
+    if (!this.pollTimer) this.pollTimer = setInterval(() => !this.ripping && this.loadDrives(false), 5000);
+    return this.loadDrives(!this.drives.length);
+  }
+
+  onHide() { clearInterval(this.pollTimer); this.pollTimer = null; }
+
+  async loadDrives(force) {
+    let drives;
+    try { drives = await api.get('/api/discs'); } catch (err) { toast(err.message, true); return; }
+    const sig = (list) => JSON.stringify(list.map((d) => [d.device, d.disc_type, d.label]));
+    if (!force && sig(drives) === sig(this.drives)) return;
+    const prev = this.drive?.device;
+    this.drives = drives;
+    this.ctx.onDrivesChanged(drives);
+    this.select.innerHTML = drives.length
+      ? drives.map((d) => `<option>${esc(d.name)} – ${esc(d.type_label)}${d.label ? ` (${esc(d.label)})` : ''}</option>`).join('')
+      : '<option>Kein optisches Laufwerk gefunden</option>';
+    const idx = Math.max(0, drives.findIndex((d) => d.device === prev));
+    this.select.selectedIndex = idx;
+    if (!this.ripping && !(this.drive && this.drive.fromFolder)) this.showDrive(drives[idx] || null);
+  }
+
+  setBody(node) { this.body.innerHTML = ''; this.body.append(node); }
+
+  async showDrive(drive) {
+    if (this.ripping) return;
+    this.drive = drive;
+    this.cd = null;
+    if (!drive || ['empty', 'data', 'unknown'].includes(drive.disc_type)) {
+      this.setBody(emptyState('disc', 'Keine Disc eingelegt',
+        'Lege eine Audio-CD, DVD oder Blu-ray ein. Du kannst auch einen DVD-/Blu-ray-Ordner oder ein ISO-Abbild öffnen.',
+        [{ label: 'Ordner öffnen …', action: () => this.openFolder(true) },
+          { label: 'ISO-Abbild öffnen …', action: () => this.openFolder(false) }]));
+      return;
+    }
+    if (drive.disc_type === 'dvd' || drive.disc_type === 'bluray') { this.showVideoDisc(drive); return; }
+    if (drive.disc_type === 'audio_cd') {
+      this.setBody(loadingState('Disc wird gelesen …'));
+      try {
+        const cd = await api.post('/api/cd/read', { device: drive.device });
+        if (this.drive !== drive) return;
+        this.cd = cd;
+        this.showCd();
+        if (this.ctx.state.settings.musicbrainz_lookup) this.lookup();
+      } catch (err) {
+        this.setBody(emptyState('disc', 'Die CD konnte nicht gelesen werden', err.message));
+      }
+    }
+  }
+
+  async openFolder(directory) {
+    const paths = await window.native.openDialog(directory
+      ? { directory: true, title: 'DVD- oder Blu-ray-Ordner öffnen' }
+      : { title: 'ISO-Abbild öffnen', filters: [{ name: 'Disc-Abbilder', extensions: ['iso'] }] });
+    if (!paths.length) return;
+    try {
+      const drive = await api.post('/api/discs/folder', { path: paths[0] });
+      drive.fromFolder = true;
+      this.showDrive(drive);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  async eject() {
+    if (!this.drive || this.ripping || this.drive.fromFolder) return;
+    await api.post('/api/discs/eject', { device: this.drive.device }).catch((e) => toast(e.message, true));
+    setTimeout(() => this.loadDrives(true), 1500);
+  }
+
+  // ------------------------------------------------------------ DVD / Blu-ray
+  showVideoDisc(drive) {
+    const el = h(`<div class="disc-panel"><div class="disc-top">${coverHtml(null, 'disc')}
+      <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px">
+        <div class="hint">${esc(drive.type_label)}</div><h1 class="page-title">${esc(drive.label || drive.name)}</h1>
+        <div class="inline" style="display:flex;gap:8px;align-items:center">Titel:
+          <select class="title-select"><option value="">Hauptfilm (automatisch)</option>
+          ${Array.from({ length: 99 }, (_, i) => `<option value="${i}">Titel ${i + 1}</option>`).join('')}</select></div>
+        <div><button class="btn primary">${icon('play')}Abspielen</button></div>
+        <p class="hint">Titel, Kapitel, Tonspuren und Untertitel wählst du während der Wiedergabe in der Leiste über dem Video.
+        Kopiergeschützte Discs benötigen libdvdcss (DVD) bzw. libaacs mit Schlüsseldatei (Blu-ray).
+        DVD- und Blu-ray-Menüs werden nicht angezeigt.</p></div></div></div>`);
+    el.querySelector('.btn.primary').addEventListener('click', async () => {
+      const v = el.querySelector('.title-select').value;
+      try {
+        const item = await api.post('/api/discs/item', { drive, title: v === '' ? null : Number(v) });
+        this.ctx.player.playItems([item], 0);
+      } catch (err) { toast(err.message, true); }
+    });
+    this.setBody(el);
+  }
+
+  // ------------------------------------------------------------ Audio-CD
+  showCd() {
+    const cd = this.cd;
+    const st = this.ctx.state;
+    const formats = st.rip_formats.map((f) => `<option value="${f.key}" ${f.key === st.settings.rip_format ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
+    const qualities = Object.entries(st.rip_qualities).map(([k, v]) => `<option value="${k}" ${k === st.settings.rip_quality ? 'selected' : ''}>${esc(v)}</option>`).join('');
+    const el = h(`<div class="disc-panel">
+      <div class="disc-top"><div class="cd-cover">${coverHtml(cd.cover, 'disc')}</div>
+        <div class="form-grid">
+          <label>Album</label><input type="text" class="wide" data-f="album" value="${esc(cd.album)}">
+          <label>Interpret</label><input type="text" class="wide" data-f="artist" value="${esc(cd.artist)}">
+          <label>Jahr</label><input type="text" data-f="year" value="${esc(cd.year || '')}" style="width:90px">
+          <label>Genre</label><input type="text" data-f="genre" value="${esc(cd.genre)}">
+          <div class="row-actions">
+            <button class="btn primary" data-a="play">${icon('play')}CD abspielen</button>
+            <button class="btn" data-a="lookup">Titelinfos suchen (MusicBrainz)</button>
+            <select data-a="release" hidden></select>
+          </div>
+        </div></div>
+      <div class="cd-table-host" style="display:flex;min-height:240px;flex:1"></div>
+      <fieldset><legend>CD rippen</legend><div class="form-rows">
+        <label>Format</label><div class="inline"><select data-r="format">${formats}</select>
+          <label>Qualität</label><select data-r="quality">${qualities}</select></div>
+        <label>Zielordner</label><div class="inline" style="flex-wrap:nowrap"><input type="text" data-r="folder" value="${esc(st.settings.rip_folder)}">
+          <button class="btn" data-a="browse">Durchsuchen …</button></div>
+        <label>Dateiname</label><input type="text" data-r="template" value="${esc(st.settings.rip_template)}"
+          title="Platzhalter: {albumartist} {artist} {album} {title} {track:02d} {year} {genre}">
+        <div class="rip-progress"><progress max="1000" value="0"></progress>
+          <button class="btn primary" data-a="rip">${icon('rip')}<span>Ausgewählte Titel rippen</span></button></div>
+        <div class="hint rip-status" style="grid-column:1/3"></div>
+      </div></fieldset></div>`);
+    this.cdEl = el;
+    this.subtitle();
+    const table = new VirtualTable({
+      sortable: false,
+      columns: [
+        { key: 'sel', label: '', width: '34px', render: (r) => `<input type="checkbox" data-sel="${r.number}" ${r.selected ? 'checked' : ''}>` },
+        { key: 'number', label: '#', width: '40px', num: true, render: (r) => r.number },
+        { key: 'title', label: 'Titel', width: '2fr', render: (r) => `<input type="text" data-t="${r.number}" value="${esc(r.title)}">` },
+        { key: 'artist', label: 'Interpret', width: '1.2fr', render: (r) => `<input type="text" data-ar="${r.number}" value="${esc(r.artist)}" placeholder="${esc(cd.artist)}">` },
+        { key: 'duration', label: 'Dauer', width: '70px', num: true, render: (r) => formatDuration(r.duration) },
+      ],
+      onActivate: (_rows, i) => this.play(i),
+    });
+    table.el.classList.add('cd-table');
+    for (const t of cd.tracks) t.selected = t.selected ?? true;
+    table.setRows(cd.tracks);
+    this.table = table;
+    table.el.addEventListener('input', (e) => {
+      const t = e.target;
+      const n = Number(t.dataset.t || t.dataset.ar || t.dataset.sel);
+      const track = cd.tracks.find((x) => x.number === n);
+      if (!track) return;
+      if (t.dataset.t) track.title = t.value;
+      if (t.dataset.ar) track.artist = t.value;
+      if (t.dataset.sel) track.selected = t.checked;
+    });
+    el.querySelector('.cd-table-host').append(table.el);
+    el.querySelectorAll('[data-f]').forEach((inp) => inp.addEventListener('input', () => { cd[inp.dataset.f] = inp.value; }));
+    el.querySelector('[data-r="format"]').addEventListener('change', () => this.updateQuality());
+    this.updateQuality();
+    el.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'play') this.play(0);
+      if (a === 'lookup') this.lookup();
+      if (a === 'browse') this.browse();
+      if (a === 'rip') this.rip();
+    });
+    el.querySelector('[data-a="release"]').addEventListener('change', async (e) => {
+      try {
+        this.cd = await api.post('/api/cd/release', { device: this.drive.device, index: Number(e.target.value) });
+        this.showCd();
+      } catch (err) { toast(err.message, true); }
+    });
+    this.updateReleases();
+    this.setBody(el);
+  }
+
+  subtitle() {
+    const cd = this.cd;
+    this.header.setSub(`Audio-CD · ${cd.tracks.length} Titel · ${formatDuration(cd.total_duration)} · Disc-ID ${cd.disc_id}`);
+  }
+
+  updateQuality() {
+    const fmt = this.cdEl.querySelector('[data-r="format"]').value;
+    const lossless = this.ctx.state.rip_formats.find((f) => f.key === fmt)?.lossless;
+    this.cdEl.querySelector('[data-r="quality"]').disabled = !!lossless;
+  }
+
+  updateReleases() {
+    const sel = this.cdEl.querySelector('[data-a="release"]');
+    const rel = this.cd.releases || [];
+    sel.hidden = rel.length < 2;
+    sel.innerHTML = rel.map((r, i) => `<option value="${i}">${esc(r.title)} (${esc([r.country, (r.date || '').slice(0, 4)].filter(Boolean).join(' · '))})</option>`).join('');
+  }
+
+  edits() {
+    const cd = this.cd;
+    return {
+      album: cd.album, artist: cd.artist, year: cd.year, genre: cd.genre,
+      tracks: cd.tracks.map((t) => ({ title: t.title, artist: t.artist })),
+    };
+  }
+
+  async play(index) {
+    try {
+      const items = await api.post('/api/cd/items', { device: this.drive.device, edits: this.edits() });
+      this.ctx.player.playItems(items, index);
+    } catch (err) { toast(err.message, true); }
+  }
+
+  async lookup() {
+    const btn = this.cdEl?.querySelector('[data-a="lookup"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'Suche …'; }
+    try {
+      const res = await api.post('/api/cd/lookup', { device: this.drive.device });
+      if (!res.found) {
+        toast('Diese CD ist bei MusicBrainz nicht bekannt – Titel können manuell eingetragen werden.');
+      } else {
+        const selected = new Map(this.cd.tracks.map((t) => [t.number, t.selected]));
+        this.cd = res.cd;
+        for (const t of this.cd.tracks) t.selected = selected.get(t.number) ?? true;
+        this.showCd();
+        toast(`Titelinformationen gefunden: ${this.cd.artist} – ${this.cd.album}`);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      const b = this.cdEl?.querySelector('[data-a="lookup"]');
+      if (b) { b.disabled = false; b.textContent = 'Titelinfos suchen (MusicBrainz)'; }
+    }
+  }
+
+  async browse() {
+    const input = this.cdEl.querySelector('[data-r="folder"]');
+    const paths = await window.native.openDialog({ directory: true, title: 'Zielordner wählen', defaultPath: input.value });
+    if (paths.length) input.value = paths[0];
+  }
+
+  async rip() {
+    if (this.ripping) { api.post('/api/cd/rip/cancel'); return; }
+    const r = (k) => this.cdEl.querySelector(`[data-r="${k}"]`).value;
+    const tracks = this.cd.tracks.filter((t) => t.selected).map((t) => t.number);
+    if (!tracks.length) { toast('Keine Titel ausgewählt.', true); return; }
+    try {
+      await api.post('/api/cd/rip', {
+        device: this.drive.device, tracks, format: r('format'), quality: r('quality'), folder: r('folder'),
+        template: r('template'), edits: this.edits(),
+      });
+      Object.assign(this.ctx.state.settings, { rip_format: r('format'), rip_quality: r('quality'),
+        rip_folder: r('folder'), rip_template: r('template') });
+      this.ripping = true;
+      this.cdEl.querySelector('[data-a="rip"] span').textContent = 'Abbrechen';
+      this.cdEl.querySelector('.rip-status').textContent = 'Rippen wird gestartet …';
+    } catch (err) { toast(err.message, true); }
+  }
+
+  onRipProgress(d) {
+    if (!this.cdEl) return;
+    this.cdEl.querySelector('progress').value = Math.round(((d.index + d.fraction) / Math.max(1, d.total)) * 1000);
+    this.cdEl.querySelector('.rip-status').textContent = `Rippe ${d.index + 1}/${d.total} – Titel ${d.number}: ${d.title}`;
+  }
+
+  onRipFinished(d) {
+    this.ripping = false;
+    if (this.cdEl) {
+      this.cdEl.querySelector('[data-a="rip"] span').textContent = 'Ausgewählte Titel rippen';
+      const status = this.cdEl.querySelector('.rip-status');
+      if (d.error) status.textContent = `Fehler beim Rippen: ${d.error}`;
+      else if (d.cancelled) status.textContent = `Abgebrochen – ${d.files.length} Titel gespeichert.`;
+      else {
+        status.textContent = `Fertig – ${d.files.length} Titel gespeichert in ${d.folder}`;
+        this.cdEl.querySelector('progress').value = 1000;
+      }
+    }
+    if (d.error) toast(`Rippen fehlgeschlagen: ${d.error}`, true);
+    this.ctx.refreshLibrary();
+  }
+}

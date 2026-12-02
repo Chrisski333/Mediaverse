@@ -1,0 +1,297 @@
+"""Lokaler HTTP-Server (nur 127.0.0.1, mit Zugriffstoken) für die Electron-Oberfläche."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+
+from mediaverse.server.api import Api, ApiError, track_dict
+from mediaverse.server.video import stream_transcode
+
+Route = tuple[str, re.Pattern, Callable[..., Any]]
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, api: Api, token: str, port: int = 0) -> None:
+        self.api = api
+        self.token = token
+        self.routes: list[Route] = build_routes(api)
+        super().__init__(("127.0.0.1", port), Handler)
+
+    @property
+    def port(self) -> int:
+        return self.server_address[1]
+
+
+def _q(query: dict, key: str, default: str = "") -> str:
+    return query.get(key, [default])[0]
+
+
+def build_routes(api: Api) -> list[Route]:
+    lib = api.library
+    r: list[tuple[str, str, Callable[..., Any]]] = [
+        ("GET", r"/api/state", lambda q, b: api.state()),
+        ("POST", r"/api/settings", lambda q, b: api.set_settings(b.get("values", {}))),
+        # Mediathek
+        ("POST", r"/api/library/scan", lambda q, b: {"started": api.scan()}),
+        ("GET", r"/api/library/tracks", lambda q, b: api.tracks(_q(q, "kind", "audio"), _q(q, "search"),
+                                                                _q(q, "order", "artist"))),
+        ("GET", r"/api/library/recent", lambda q, b: [track_dict(t) for t in lib.recently_added(100)]),
+        ("GET", r"/api/library/albums", lambda q, b: api.albums(_q(q, "search"), q.get("artist", [None])[0])),
+        ("GET", r"/api/library/album", lambda q, b: api.album(_q(q, "name"), _q(q, "artist"))),
+        ("GET", r"/api/library/artists", lambda q, b: api.artists(_q(q, "search"))),
+        ("GET", r"/api/library/artist", lambda q, b: [track_dict(t) for t in lib.artist_tracks(_q(q, "name"))]),
+        ("GET", r"/api/library/stats", lambda q, b: lib.stats()),
+        ("POST", r"/api/library/remove", lambda q, b: lib.remove(b["ids"])),
+        ("POST", r"/api/library/played", lambda q, b: lib.mark_played(int(b["id"]))),
+        # Wiedergabelisten
+        ("GET", r"/api/playlists", lambda q, b: [{"id": i, "name": n, "count": c} for i, n, c in lib.playlists()]),
+        ("POST", r"/api/playlists", lambda q, b: _new_playlist(api, b)),
+        ("GET", r"/api/playlists/(\d+)", lambda q, b, pid: [track_dict(t) for t in lib.playlist_tracks(int(pid))]),
+        ("POST", r"/api/playlists/(\d+)/rename", lambda q, b, pid: lib.rename_playlist(int(pid), b["name"])),
+        ("POST", r"/api/playlists/(\d+)/add", lambda q, b, pid: lib.add_to_playlist(int(pid), b["ids"])),
+        ("POST", r"/api/playlists/(\d+)/remove", lambda q, b, pid: lib.remove_from_playlist(int(pid), b["positions"])),
+        ("POST", r"/api/playlists/(\d+)/delete", lambda q, b, pid: lib.delete_playlist(int(pid))),
+        ("POST", r"/api/playlists/(\d+)/export", lambda q, b, pid: lib.export_playlist_m3u(int(pid), Path(b["path"]))),
+        # Öffnen
+        ("POST", r"/api/open", lambda q, b: api.items_from_paths(b.get("paths", []))),
+        # Audio-Wiedergabe
+        ("POST", r"/api/audio/load", lambda q, b: {"token": api.audio.load(b["url"], b.get("options"))}),
+        ("POST", r"/api/audio/pause", lambda q, b: api.audio.set_pause(b.get("paused", True))),
+        ("POST", r"/api/audio/seek", lambda q, b: api.audio.seek(b["position"])),
+        ("POST", r"/api/audio/stop", lambda q, b: api.audio.stop()),
+        ("POST", r"/api/audio/volume", lambda q, b: api.audio.set_volume(b["volume"])),
+        ("POST", r"/api/audio/mute", lambda q, b: api.audio.set_mute(b["mute"])),
+        # Video
+        ("POST", r"/api/video/probe", lambda q, b: api.probe(b["url"], b.get("options"))),
+        ("POST", r"/api/video/session", lambda q, b: {"id": api.sessions.create(b)}),
+        ("POST", r"/api/video/stop", lambda q, b: api.sessions.stop_all()),
+        # Discs
+        ("GET", r"/api/discs", lambda q, b: api.drives()),
+        ("POST", r"/api/discs/folder", lambda q, b: api.drive_from_folder(b["path"])),
+        ("POST", r"/api/discs/item", lambda q, b: api.disc_item(b["drive"], b.get("title"))),
+        ("POST", r"/api/discs/eject", lambda q, b: {"ok": api.eject(b["device"])}),
+        ("POST", r"/api/cd/read", lambda q, b: api.cd_read(b["device"])),
+        ("POST", r"/api/cd/lookup", lambda q, b: api.cd_lookup(b["device"])),
+        ("POST", r"/api/cd/release", lambda q, b: api.cd_release(b["device"], int(b["index"]))),
+        ("POST", r"/api/cd/items", lambda q, b: api.cd_items(b["device"], b.get("edits"))),
+        ("POST", r"/api/cd/rip", lambda q, b: {"started": api.rip(
+            b["device"], b["tracks"], b["format"], b.get("quality", "high"), b.get("folder", ""),
+            b.get("template", ""), b.get("edits"))}),
+        ("POST", r"/api/cd/rip/cancel", lambda q, b: api.rip_cancel()),
+        # Radio & TV
+        ("GET", r"/api/radio", lambda q, b: api.radio_search(_q(q, "name"), _q(q, "country"), _q(q, "tag"))),
+        ("POST", r"/api/radio/click", lambda q, b: api.radio_click(b.get("uuid", ""))),
+        ("GET", r"/api/tv", lambda q, b: api.tv(_q(q, "country"), _q(q, "category"), _q(q, "url"))),
+    ]
+    return [(m, re.compile(p + "$"), f) for m, p, f in r]
+
+
+def _new_playlist(api: Api, body: dict) -> dict:
+    pid = api.library.create_playlist(body["name"].strip() or "Neue Wiedergabeliste")
+    if body.get("ids"):
+        api.library.add_to_playlist(pid, body["ids"])
+    return {"id": pid}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # Konsole ruhig halten
+        if os.environ.get("MEDIAVERSE_DEBUG"):
+            super().log_message(fmt, *args)
+
+    # ------------------------------------------------------------------ Hilfen
+
+    def _cors(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token, Range")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length")
+
+    def _json(self, data: Any, status: int = 200) -> None:
+        body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, message: str, status: int) -> None:
+        self._json({"error": message}, status)
+
+    def _authorized(self, query: dict) -> bool:
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if host not in ("127.0.0.1", "localhost"):
+            return False   # Schutz vor DNS-Rebinding
+        token = self.headers.get("X-Token") or _q(query, "token")
+        return secrets.compare_digest(token, self.server.token)
+
+    # ------------------------------------------------------------------ HTTP-Methoden
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch("POST")
+
+    def _dispatch(self, method: str) -> None:
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+        if not self._authorized(query):
+            self._error("Nicht autorisiert", 403)
+            return
+        try:
+            if method == "GET" and url.path == "/api/events":
+                return self._events()
+            if method == "GET" and url.path == "/media":
+                return self._file(Path(_q(query, "path")))
+            if method == "GET" and url.path == "/api/thumb":
+                dur = _q(query, "duration")
+                thumb = self.server.api.thumbnail(_q(query, "path"), float(dur) if dur else None)
+                if thumb is None:
+                    return self._error("Kein Vorschaubild", 404)
+                return self._file(thumb)
+            m = re.match(r"/video/stream/([0-9a-f]+)$", url.path)
+            if method == "GET" and m:
+                return self._transcode(m.group(1))
+            body: dict = {}
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw or b"{}")
+            for rmethod, pattern, fn in self.server.routes:
+                if rmethod != method:
+                    continue
+                match = pattern.match(url.path)
+                if match:
+                    result = fn(query, body, *match.groups())
+                    return self._json(result if result is not None else {"ok": True})
+            self._error("Nicht gefunden", 404)
+        except ApiError as exc:
+            self._error(str(exc), exc.status)
+        except (KeyError, ValueError, TypeError) as exc:
+            self._error(f"Ungültige Anfrage: {exc}", 400)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # pragma: no cover - Sicherheitsnetz
+            try:
+                self._error(str(exc) or exc.__class__.__name__, 500)
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------ Spezialantworten
+
+    def _events(self) -> None:
+        bus = self.server.api.bus
+        q = bus.subscribe()
+        self.send_response(200)
+        self._cors()
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            self.wfile.write(b": verbunden\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    payload = q.get(timeout=15)
+                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            bus.unsubscribe(q)
+
+    def _file(self, path: Path) -> None:
+        if not path.is_file():
+            return self._error("Datei nicht gefunden", 404)
+        size = path.stat().st_size
+        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if path.suffix.lower() == ".img":
+            ctype = "image/jpeg"
+        start, end = 0, size - 1
+        rng = self.headers.get("Range")
+        status = 200
+        if rng:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                elif m.group(2):
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1)
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "max-age=3600")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with path.open("rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(262144, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def _transcode(self, session_id: str) -> None:
+        api = self.server.api
+        spec = api.sessions.get(session_id)
+        if spec is None:
+            return self._error("Unbekannte Sitzung", 404)
+        self.send_response(200)
+        self._cors()
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.close_connection = True
+
+        def write(chunk: bytes) -> None:
+            self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+
+        try:
+            stream_transcode(spec, write, api.sessions, session_id)
+            self.wfile.write(b"0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            api.bus.publish("video.error", {"session": session_id, "message": str(exc)})

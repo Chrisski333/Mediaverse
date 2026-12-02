@@ -1,3 +1,2 @@
-PySide6-Essentials>=6.5
 python-mpv>=1.0.4
 mutagen>=1.46
