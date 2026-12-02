@@ -57,11 +57,30 @@
       "category": "AudioVideo",
       "desktop": {
         "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
-      }
+      },
+      "maintainer": "Mediaverse Player"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libmpv2 | libmpv1"
+      ]
     }
+  },
+  "author": {
+    "name": "Mediaverse Player"
   }
 }

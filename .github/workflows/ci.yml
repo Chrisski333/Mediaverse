@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -13,7 +15,18 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Quellcode holen (SHA-256-Repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout unterstützt keine SHA-256-Repositories
+          git init -q --object-format=sha256 .
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
+            "https://github.com/${{ github.repository }}" "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -29,7 +42,18 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Quellcode holen (SHA-256-Repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout unterstützt keine SHA-256-Repositories
+          git init -q --object-format=sha256 .
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
+            "https://github.com/${{ github.repository }}" "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -47,7 +71,7 @@ jobs:
           MEDIAVERSE_MPV_OPTS: ao=null
 
   build:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: [backend-tests, e2e]
     strategy:
       fail-fast: false
@@ -55,7 +79,18 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Quellcode holen (SHA-256-Repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout unterstützt keine SHA-256-Repositories
+          git init -q --object-format=sha256 .
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
+            "https://github.com/${{ github.repository }}" "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -74,13 +109,20 @@ jobs:
         shell: pwsh
         env:
           LIBMPV_URL: ${{ vars.LIBMPV_WINDOWS_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Standard: neueste libmpv-Entwicklerdateien von shinchiro/mpv-winbuild-cmake
           if (-not $env:LIBMPV_URL) {
-            Write-Warning "Repository-Variable LIBMPV_WINDOWS_URL ist nicht gesetzt (Link zu einem mpv-dev-x86_64-*.7z) – Build ohne libmpv."
-            exit 0
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" `
+              -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "mediaverse-ci" }
+            $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+            if (-not $asset) { throw "Kein mpv-dev-x86_64-Archiv im neuesten Release gefunden – LIBMPV_WINDOWS_URL setzen." }
+            $env:LIBMPV_URL = $asset.browser_download_url
           }
+          Write-Host "libmpv: $env:LIBMPV_URL"
           Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile libmpv.7z
           7z e libmpv.7z libmpv-2.dll -olib -y
+          if (-not (Test-Path lib/libmpv-2.dll)) { throw "libmpv-2.dll nicht im Archiv gefunden" }
       - run: pip install -r requirements.txt pyinstaller
       - name: Backend bauen
         run: python packaging/build_backend.py
@@ -98,3 +140,28 @@ jobs:
             dist/*.zip
             dist/*.AppImage
             dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Release-Notizen holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/contents/docs/release-notes/${GITHUB_REF_NAME}.md?ref=${GITHUB_REF_NAME}" \
+            --jq .content | base64 -d > notes.md || echo "Mediaverse Player ${GITHUB_REF_NAME}" > notes.md
+      - name: GitHub-Release erstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find artifacts -type f
+          gh release create "$GITHUB_REF_NAME" --repo "${{ github.repository }}" \
+            --title "Mediaverse Player ${GITHUB_REF_NAME}" --notes-file notes.md --prerelease \
+            $(find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.AppImage' -o -name '*.deb' \))
