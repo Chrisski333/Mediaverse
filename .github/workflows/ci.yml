@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Systempakete (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg libegl1 libxkbcommon0
+      - name: Systempakete (macOS)
+        if: runner.os == 'macOS'
+        run: brew install mpv ffmpeg
+      - run: pip install -r requirements.txt pytest
+      - name: Tests
+        run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: libmpv (macOS)
+        if: runner.os == 'macOS'
+        run: brew install mpv
+      - name: libmpv (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmpv2
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Paket bauen
+        run: python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mediaverse-${{ runner.os }}
+          path: dist/

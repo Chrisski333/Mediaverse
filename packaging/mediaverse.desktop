@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mediaverse Player
+GenericName=Media-Player
+Comment=Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV abspielen
+Exec=mediaverse %U
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;
+MimeType=audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;audio/x-vorbis+ogg;video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;audio/x-mpegurl;

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mediaverse-player"
+version = "0.1.0"
+description = "Plattformübergreifender Media-Player für Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6-Essentials>=6.5",
+    "python-mpv>=1.0.4",
+    "mutagen>=1.46",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pyinstaller>=6"]
+
+[project.gui-scripts]
+mediaverse = "mediaverse.app:main"
+
+[tool.setuptools.packages.find]
+include = ["mediaverse*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

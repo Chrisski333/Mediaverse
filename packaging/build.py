@@ -1,0 +1,59 @@
+"""Erstellt eine eigenständige App mit PyInstaller.
+
+    python packaging/build.py [--libmpv PFAD]
+
+libmpv wird automatisch gesucht (bzw. per --libmpv angegeben) und in das Paket kopiert:
+  * Windows: libmpv-2.dll (z. B. aus den „mpv-dev“-Archiven von shinchiro)
+  * macOS:   libmpv.2.dylib aus Homebrew (brew install mpv)
+  * Linux:   libmpv.so.2 wird üblicherweise vom System bereitgestellt
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes.util
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def find_libmpv() -> Path | None:
+    names = {"win32": ["libmpv-2.dll", "mpv-2.dll"], "darwin": ["libmpv.2.dylib", "libmpv.dylib"]}
+    for name in names.get(sys.platform, []):
+        for d in (ROOT, ROOT / "lib", Path("/opt/homebrew/lib"), Path("/usr/local/lib")):
+            if (d / name).exists():
+                return d / name
+    found = ctypes.util.find_library("mpv")
+    return Path(found) if found and Path(found).exists() else None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--libmpv", type=Path, help="Pfad zur libmpv-Bibliothek, die mitgeliefert werden soll")
+    ap.add_argument("--onefile", action="store_true", help="Eine einzelne ausführbare Datei erzeugen")
+    args = ap.parse_args()
+
+    sep = ";" if sys.platform == "win32" else ":"
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
+           "--name", "Mediaverse Player", "--collect-submodules", "mediaverse",
+           "--hidden-import", "mpv", "--exclude-module", "tkinter"]
+    if args.onefile:
+        cmd.append("--onefile")
+    if sys.platform == "darwin":
+        cmd += ["--osx-bundle-identifier", "org.mediaverse.player"]
+    lib = args.libmpv or find_libmpv()
+    if lib and sys.platform in ("win32", "darwin"):
+        cmd += ["--add-binary", f"{lib}{sep}."]
+        print(f"libmpv wird eingebunden: {lib}")
+    elif sys.platform in ("win32", "darwin"):
+        print("WARNUNG: libmpv nicht gefunden – die App benötigt sie zur Laufzeit.", file=sys.stderr)
+    cmd.append(str(ROOT / "mediaverse" / "__main__.py"))
+    print(" ".join(cmd))
+    return subprocess.call(cmd, cwd=ROOT)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
