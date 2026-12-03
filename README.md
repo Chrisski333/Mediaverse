@@ -45,7 +45,9 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
      [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv),
      dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz); eigene M3U-Listen
-     und Sender-URLs möglich.
+     und Sender-URLs möglich. Radiosender, die in diesen Listen auftauchen, werden erkannt und
+     standardmäßig ausgeblendet („Radiosender anzeigen“); Streams ohne Bild laufen automatisch
+     über die Audio-Wiedergabe.
    * **Mitschnitte** von Radio- und TV-Sendern ohne Qualitätsverlust (Taste R), auch mehrere
      gleichzeitig und unabhängig von der Wiedergabe.
    * **Programmführer (EPG)** im XMLTV-Format: „Jetzt läuft“ in der Senderliste, „Jetzt/Danach“
@@ -206,13 +208,18 @@ Playwright mit Chromium).
 * **Umgewandelte Videos** (z. B. MKV mit AC3-Ton, DVDs) benötigen Rechenleistung für die
   H.264-Kodierung. Bilder größer als Full HD werden dabei auf 1920 Pixel Breite verkleinert.
   Beim Spulen in nicht gepufferte Bereiche startet die Umwandlung an der neuen Stelle neu.
+  Der Encoder wird automatisch gewählt (libx264, sonst VideoToolbox/Media Foundation/NVENC/QSV/AMF,
+  zuletzt ffmpeg); H.264-Streams werden ohne Neukodierung umverpackt.
+* **Fehlerprotokoll:** Hilfe → „Fehlerprotokoll anzeigen“ öffnet `mediaverse.log` im
+  Datenordner (u. a. mit den Ursachen fehlgeschlagener Umwandlungen).
 * **Streams:** Senderlisten stammen aus Community-Verzeichnissen. Einzelne Streams können
   zeitweise offline oder geografisch eingeschränkt sein. Radio-Sammlungen werden per Namenssuche
   aufgelöst; Sender, die im Verzeichnis fehlen, erscheinen nicht.
 * **Videoportale und Mediatheken** ändern ihre Seiten regelmäßig; dann muss yt-dlp aktualisiert
   werden. Inhalte mit Kopierschutz (DRM, z. B. große Teile von NPO Start) lassen sich nicht abspielen.
 * **Sat.1** und andere private Sender bieten keine frei zugänglichen Livestreams an (nur über
-  Joyn mit Anmeldung und Kopierschutz). Mitschnitte sind nur für den privaten Gebrauch gestattet.
+  Joyn mit Anmeldung und Kopierschutz). Einzelne Einträge wie „ProSieben Maxx“ in den
+  Community-Listen sind Weiterverbreitungen Dritter, keine offiziellen Angebote. Mitschnitte sind nur für den privaten Gebrauch gestattet.
 * **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.
   Für Radiosender gibt es kaum EPG-Daten – angezeigt wird dort vor allem der laufende Titel.
 * **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt

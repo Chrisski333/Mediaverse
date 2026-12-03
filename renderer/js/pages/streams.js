@@ -155,6 +155,7 @@ class StationsPage {
     let rows = this.tab === 'fav' ? this.favorites() : this.stations;
     const f = this.filterText().toLowerCase();
     if (f && this.tab === 'discover') rows = rows.filter((s) => s.name.toLowerCase().includes(f) || (s.tags || '').toLowerCase().includes(f));
+    if (this.tab === 'discover') rows = this.filterKinds(rows);
     if (!rows.length) {
       this.setStatus(this.tab === 'fav'
         ? emptyState('star_border', 'Noch keine Favoriten', 'Klicke mit der rechten Maustaste auf einen Sender, um ihn zu den Favoriten hinzuzufügen.')
@@ -167,9 +168,13 @@ class StationsPage {
     this.requestEpg();
   }
 
+  filterKinds(rows) { return rows; }
+
   play(s) {
+    // Radiosender aus TV-Listen über die Audio-Wiedergabe („stream“ wechselt bei Bild zur Videoansicht)
+    const kind = this.kind === 'tv' && s.kind === 'radio' ? 'stream' : this.kind;
     this.ctx.player.playItems([{ url: s.url, title: s.name, artist: '', album: (s.country || '').toUpperCase(),
-      duration: null, cover: /^https?:/.test(s.logo || '') ? s.logo : null, kind: this.kind, media_id: null,
+      duration: null, cover: /^https?:/.test(s.logo || '') ? s.logo : null, kind, media_id: null,
       options: {
         ...(s.user_agent ? { 'user-agent': s.user_agent } : {}),
         ...(s.referrer ? { referrer: s.referrer } : {}),
@@ -234,12 +239,15 @@ export class TvPage extends StationsPage {
     const st = ctx.state;
     const country = st.settings.tv_country || 'de';
     this.filter = h('<input type="search" placeholder="Sender filtern …" style="width:200px">');
+    this.radioToggle = h(`<label class="check-inline" title="Reine Radiosender, die in TV-Senderlisten enthalten sind">
+      <input type="checkbox"> Radiosender anzeigen</label>`);
+    this.radioToggle.querySelector('input').addEventListener('change', () => this.show());
     this.source = h(`<select>
       ${Object.entries(st.tv_countries).map(([k, v]) => `<option value="country:${k}" ${k === country ? 'selected' : ''}>Land: ${esc(v)}</option>`).join('')}
       <option value="country:srg" ${country === 'srg' ? 'selected' : ''}>Schweiz – SRG SSR (SRF, RTS, RSI; nur in der Schweiz)</option>
       ${Object.entries(st.tv_categories).map(([k, v]) => `<option value="category:${k}">Kategorie: ${esc(v)}</option>`).join('')}
     </select>`);
-    this.filters.append(this.filter, this.source);
+    this.filters.append(this.radioToggle, this.filter, this.source);
     this.filter.addEventListener('input', () => this.show());
     this.source.addEventListener('change', () => { this.customUrl = null; this.load(); });
     this.el.append(h(`<p class="hint" style="padding:4px 24px 10px;margin:0">Hinweis: Die Streams stammen von den Sendern selbst.
@@ -247,6 +255,14 @@ export class TvPage extends StationsPage {
   }
 
   filterText() { return this.filter.value.trim(); }
+
+  // Reine Radiosender aus TV-Listen standardmäßig ausblenden
+  filterKinds(rows) {
+    const radios = rows.filter((s) => s.kind === 'radio').length;
+    const show = this.radioToggle.querySelector('input').checked;
+    this.radioToggle.lastChild.textContent = ` Radiosender anzeigen${radios ? ` (${radios})` : ''}`;
+    return show ? rows : rows.filter((s) => s.kind !== 'radio');
+  }
 
   epgCountry() {
     const [type, code] = this.source.value.split(':');

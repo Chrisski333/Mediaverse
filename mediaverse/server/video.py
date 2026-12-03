@@ -9,6 +9,7 @@ für reines Umpacken) live in fragmentiertes MP4 (H.264/AAC) umgewandelt.
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import shutil
 import socket
 import subprocess
@@ -173,15 +174,17 @@ def _spec_headers(spec: dict) -> dict:
     return headers
 
 
-def _ffmpeg_remux_cmd(spec: dict) -> list[str] | None:
+def _ffmpeg_remux_cmd(spec: dict, encoder: tuple[str, str] | None = None) -> list[str] | None:
     """H.264-Video unverändert übernehmen, nur den Ton umwandeln (spart viel Rechenzeit).
 
     Mit ``audio_url`` (z. B. YouTube: Bild und Ton getrennt) werden beide Quellen zusammengeführt.
     """
     exe = shutil.which("ffmpeg")
     url = spec["url"]
-    if not exe or spec.get("sid") not in (None, "no") or spec.get("video_codec") != "h264":
+    if not exe or spec.get("sid") not in (None, "no"):
         return None
+    if encoder is None and spec.get("video_codec") != "h264":
+        return None   # Umpacken nur bei H.264; sonst mit Encoder umwandeln
     if url.startswith(("dvd://", "bd://", "cdda://")):
         return None
     headers = _spec_headers(spec)
@@ -205,18 +208,88 @@ def _ffmpeg_remux_cmd(spec: dict) -> list[str] | None:
         cmd += ["-map", "0:v:0"]
         aid = spec.get("aid")
         cmd += ["-map", f"0:a:{int(aid) - 1}?" if aid not in (None, "no", "auto") else "0:a:0?"]
-    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
+    if encoder is None:
+        cmd += ["-c:v", "copy"]
+    else:
+        cmd += ["-c:v", encoder[0], "-pix_fmt", "yuv420p", "-vf", "scale='min(iw,1920)':-2"]
+        for opt in encoder[1].split(","):
+            key, _, value = opt.partition("=")
+            cmd += [f"-{key}", value]
+    cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
             "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
     return cmd
 
 
-def _mpv_encode_options(spec: dict, port: int) -> dict:
+# H.264-Encoder in der Reihenfolge der Bevorzugung (Software, dann Hardware der Plattformen)
+H264_ENCODERS = [
+    ("libx264", "preset=veryfast,crf=21,profile=high"),
+    ("h264_videotoolbox", "b=5000k,profile=high,realtime=1"),   # macOS
+    ("h264_mf", "b=5000k"),                                      # Windows (Media Foundation)
+    ("h264_nvenc", "preset=p4,b=5000k"),                         # NVIDIA
+    ("h264_qsv", "b=5000k"),                                     # Intel
+    ("h264_amf", "b=5000k"),                                     # AMD
+]
+
+
+@lru_cache(maxsize=1)
+def mpv_encoders() -> frozenset[str]:
+    """Encoder, die in der verwendeten libmpv (bzw. deren FFmpeg) enthalten sind."""
+    mpv_mod = load_mpv()
+    if mpv_mod is None:
+        return frozenset()
+    player = mpv_mod.MPV(vo="null", ao="null", idle="yes")
+    try:
+        return frozenset(e.get("driver", "") for e in player.encoder_list or [])
+    except Exception:
+        return frozenset()
+    finally:
+        player.terminate()
+
+
+@lru_cache(maxsize=1)
+def ffmpeg_encoders() -> frozenset[str]:
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return frozenset()
+    try:
+        out = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=15,
+                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    return frozenset(line.split()[1] for line in out.splitlines() if line.startswith(" V") and len(line.split()) > 1)
+
+
+def h264_encoders(available: frozenset[str]) -> list[tuple[str, str]]:
+    return [(name, opts) for name, opts in H264_ENCODERS if name in available]
+
+
+def _probe_video_codec(spec: dict) -> str | None:
+    """Videoformat eines Netz-Streams per ffprobe (für das günstige Umpacken bei H.264)."""
+    exe = shutil.which("ffprobe")
+    url = spec["url"]
+    if not exe or not url.startswith(("http://", "https://")):
+        return None
+    headers = _spec_headers(spec)
+    cmd = [exe, "-v", "error", "-user_agent", headers.get("user-agent") or STREAM_USER_AGENT]
+    extra = "".join(f"{k.title()}: {v}\r\n" for k, v in headers.items() if k != "user-agent")
+    if extra:
+        cmd += ["-headers", extra]
+    cmd += ["-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", url]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                             creationflags=NO_WINDOW).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.splitlines()[0] if out else None
+
+
+def _mpv_encode_options(spec: dict, port: int, encoder: tuple[str, str] = H264_ENCODERS[0]) -> dict:
     opts = {
         "o": f"tcp://127.0.0.1:{port}",
         "of": "mp4",
         "ofopts": FRAG_MP4,
-        "ovc": "libx264",
-        "ovcopts": "preset=veryfast,crf=21,profile=high",
+        "ovc": encoder[0],
+        "ovcopts": encoder[1],
         "oac": "aac",
         "oacopts": "b=192k",
         "audio_channels": "stereo",
@@ -253,62 +326,73 @@ def _mpv_encode_options(spec: dict, port: int) -> dict:
     return opts
 
 
-def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: TranscodeSessions,
-                     session_id: str) -> None:
-    """Schreibt den umgewandelten Datenstrom über ``write``, bis der Client trennt."""
-    sessions.stop_all()   # nur eine Umwandlung gleichzeitig (z. B. nach dem Spulen)
-    stop_event = threading.Event()
-    cmd = _ffmpeg_remux_cmd(spec)
-    if cmd:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+def _run_ffmpeg(cmd: list[str], write: Callable[[bytes], None], sessions: TranscodeSessions,
+                session_id: str, stop_event: threading.Event) -> tuple[int, str]:
+    """Führt ffmpeg aus; liefert (geschriebene Bytes, Fehlermeldung)."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            creationflags=NO_WINDOW)
 
-        def stop_proc() -> None:
-            stop_event.set()
-            if proc.poll() is None:
-                proc.kill()
+    def kill() -> None:
+        if proc.poll() is None:
+            proc.kill()
 
-        sessions.register(session_id, stop_proc)
-        try:
-            while not stop_event.is_set():
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                write(chunk)
-        finally:
-            stop_proc()
-            sessions.unregister(session_id)
-        return
+    def cancel() -> None:          # Abbruch von außen (Client, neue Umwandlung)
+        stop_event.set()
+        kill()
 
+    sessions.register(session_id, cancel)
+    written = 0
+    try:
+        while not stop_event.is_set():
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            write(chunk)
+            written += len(chunk)
+    finally:
+        kill()
+        sessions.unregister(session_id)
+    err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+    return written, (err[-1] if err else "")
+
+
+def _run_mpv(spec: dict, encoder: tuple[str, str], write: Callable[[bytes], None], sessions: TranscodeSessions,
+             session_id: str, stop_event: threading.Event) -> tuple[int, str]:
+    """Wandelt mit libmpv um; liefert (geschriebene Bytes, Fehlermeldung)."""
     mpv_mod = load_mpv()
     if mpv_mod is None:
-        raise RuntimeError("libmpv nicht verfügbar")
+        return 0, "libmpv nicht verfügbar"
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(("127.0.0.1", 0))
     server.listen(1)
     server.settimeout(0.3)
     port = server.getsockname()[1]
-    opts = _mpv_encode_options(spec, port)
+    opts = _mpv_encode_options(spec, port, encoder)
     audio_url = opts.pop("_audio_url", None)
-    player = mpv_mod.MPV(**opts)
+    log: list[str] = []
+    player = mpv_mod.MPV(log_handler=lambda level, prefix, text: level in ("error", "fatal")
+                         and log.append(f"{prefix}: {text.strip()}"), loglevel="error", **opts)
     if audio_url:
         player.command("change-list", "audio-files", "append", audio_url)
     conn: socket.socket | None = None
+    ended = threading.Event()
+    written = 0
 
-    def stop_mpv() -> None:
-        stop_event.set()
+    def terminate() -> None:
         try:
             player.terminate()
         except Exception:
             pass
 
-    ended = threading.Event()
+    def cancel() -> None:          # Abbruch von außen (Client, neue Umwandlung)
+        stop_event.set()
+        terminate()
 
     @player.event_callback("end-file")
     def _ended(_event):  # noqa: ANN001
         ended.set()
 
-    sessions.register(session_id, stop_mpv)
+    sessions.register(session_id, cancel)
     try:
         player.play(spec["url"])
         deadline = time.monotonic() + 60
@@ -316,28 +400,74 @@ def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: Trans
             try:
                 conn, _ = server.accept()
             except socket.timeout:
-                if ended.is_set() or stop_event.is_set() or time.monotonic() > deadline:
-                    raise RuntimeError("Umwandlung konnte nicht gestartet werden") from None
-        conn.settimeout(1.0)
-        while not stop_event.is_set():
-            try:
-                chunk = conn.recv(65536)
-            except socket.timeout:
-                if getattr(player, "core_shutdown", False):
+                if ended.is_set() or stop_event.is_set():
                     break
-                continue
-            if not chunk:
-                break
-            write(chunk)
+                if time.monotonic() > deadline:
+                    log.append("Zeitüberschreitung beim Öffnen des Streams")
+                    break
+        if conn is not None:
+            conn.settimeout(1.0)
+            while not stop_event.is_set():
+                try:
+                    chunk = conn.recv(65536)
+                except socket.timeout:
+                    if getattr(player, "core_shutdown", False):
+                        break
+                    continue
+                if not chunk:
+                    break
+                write(chunk)
+                written += len(chunk)
     finally:
-        for s in (conn, server):
+        for sock in (conn, server):
             try:
-                if s is not None:
-                    s.close()
+                if sock is not None:
+                    sock.close()
             except OSError:
                 pass
-        stop_mpv()
+        terminate()
         sessions.unregister(session_id)
+    return written, (log[-1] if log else "")
+
+
+def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: TranscodeSessions,
+                     session_id: str) -> None:
+    """Schreibt den umgewandelten Datenstrom über ``write``, bis der Client trennt.
+
+    Reihenfolge: H.264 nur umpacken (ffmpeg) → mit libmpv umwandeln (verfügbarer H.264-Encoder,
+    auf dem Mac notfalls VideoToolbox) → mit ffmpeg umwandeln. Ein Weg gilt als gescheitert,
+    wenn er keine Daten geliefert hat; die Fehlermeldung nennt die Ursache.
+    """
+    sessions.stop_all()   # nur eine Umwandlung gleichzeitig (z. B. nach dem Spulen)
+    spec = dict(spec)
+    disc = spec["url"].startswith(("dvd://", "bd://", "cdda://"))
+    if not spec.get("video_codec") and not disc and shutil.which("ffmpeg"):
+        spec["video_codec"] = _probe_video_codec(spec)   # H.264-Streams nur umpacken
+    errors: list[str] = []
+    attempts: list[tuple[str, Callable[[threading.Event], tuple[int, str]]]] = []
+    remux = _ffmpeg_remux_cmd(spec)
+    if remux:
+        attempts.append(("ffmpeg (umpacken)", lambda ev: _run_ffmpeg(remux, write, sessions, session_id, ev)))
+    for enc in h264_encoders(mpv_encoders()):
+        attempts.append((f"libmpv ({enc[0]})", lambda ev, enc=enc: _run_mpv(spec, enc, write, sessions,
+                                                                             session_id, ev)))
+    if not disc:
+        for enc in h264_encoders(ffmpeg_encoders()):
+            cmd = _ffmpeg_remux_cmd(spec, enc)
+            if cmd:
+                attempts.append((f"ffmpeg ({enc[0]})", lambda ev, cmd=cmd: _run_ffmpeg(cmd, write, sessions,
+                                                                                       session_id, ev)))
+    if not attempts:
+        raise RuntimeError("Umwandlung nicht möglich: Weder libmpv noch ffmpeg enthalten einen H.264-Encoder.")
+    for name, run in attempts:
+        stop_event = threading.Event()
+        written, error = run(stop_event)
+        if written > 0:
+            return            # geliefert (bis zum Ende oder bis der Client getrennt hat)
+        if stop_event.is_set():
+            return            # von außen beendet (Client getrennt bzw. neue Umwandlung)
+        errors.append(f"{name}: {error or 'keine Daten'}")
+    raise RuntimeError("Umwandlung konnte nicht gestartet werden (" + "; ".join(errors[:3]) + ")")
 
 
 # --------------------------------------------------------------------------- Vorschaubilder

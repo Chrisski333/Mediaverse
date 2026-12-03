@@ -449,6 +449,7 @@ class App {
       shuffle: () => p.setShuffle(!p.shuffle), repeat: () => p.cycleRepeat(),
       fullscreen: () => this.toggleFullscreen(), search: () => $('#search').focus(),
       about: () => this.about(),
+      'show-log': () => window.native.showItemInFolder(this.state.log_path),
     };
     window.native.on('menu', (cmd) => {
       if (cmd.startsWith('page:')) this.showPage(cmd.slice(5));

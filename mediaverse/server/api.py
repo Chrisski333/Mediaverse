@@ -92,6 +92,7 @@ class Api:
             "rip_qualities": QUALITY_LABELS,
             "tv_countries": streams.TV_COUNTRIES, "tv_categories": streams.TV_CATEGORIES,
             "scanning": self._scanning,
+            "log_path": str(data_dir() / "mediaverse.log"),
         }
 
     def set_settings(self, values: dict) -> dict:

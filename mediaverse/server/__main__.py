@@ -24,6 +24,23 @@ from mediaverse.server.httpserver import Server
 from mediaverse.settings import Settings
 
 
+def log_path():
+    return data_dir() / "mediaverse.log"
+
+
+def setup_logging() -> None:
+    """Fehlerprotokoll (z. B. für Probleme mit Streams); max. 2 × 1 MB."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    handler = RotatingFileHandler(log_path(), maxBytes=1_000_000, backupCount=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger("mediaverse")
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    root.info("%s %s gestartet (%s, Python %s)", APP_NAME, __version__, sys.platform, sys.version.split()[0])
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mediaverse-backend", description=f"{APP_NAME} – Backend")
     ap.add_argument("--port", type=int, default=0)
@@ -34,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # libmpv benötigt das numerische C-Gebietsschema
     locale.setlocale(locale.LC_NUMERIC, "C")
+    setup_logging()
     token = os.environ.get("MEDIAVERSE_TOKEN") or secrets.token_urlsafe(24)
     settings = Settings()
     library = Library(data_dir() / "library.db", cover_cache_dir())

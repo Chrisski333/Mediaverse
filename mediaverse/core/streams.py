@@ -191,6 +191,30 @@ _CIRCLED_RE = re.compile("[\u24b6-\u24e9]")
 _UNPLAYABLE_RE = re.compile(r"^https?://(www\.)?(youtube\.com|youtu\.be)/", re.IGNORECASE)
 
 
+# --- Radiosender in TV-Listen erkennen -------------------------------------------------------
+_RADIO_URL_RE = re.compile(
+    r"(streamtheworld\.com|sharp-stream\.com|icecast|shoutcast|radiohost|laut\.fm|streams\.radio|"
+    r"radioplayer|/listen(\.|/|$)|;stream|\.(mp3|aac|ogg|opus|pls)(\?|$))", re.IGNORECASE)
+_RADIO_NAME_RE = re.compile(r"\b(radio|fm|hörfunk|webradio)\b", re.IGNORECASE)
+_TV_NAME_RE = re.compile(r"\b(tv|television|televisión|télévision|tele|fernsehen|visual|video|kanal|channel)\b",
+                         re.IGNORECASE)
+# Fernsehsender mit „Radio“ im Namen
+_TV_BROADCASTERS = ("radiobremen", "radiotelevision", "radiotelevizija", "radiotelevisione", "radiocanada",
+                    "radiotelevisao")
+
+
+def looks_like_radio(name: str, url: str) -> bool:
+    """True, wenn ein Eintrag einer TV-Liste vermutlich ein reiner Radiosender ist."""
+    if normalize_name(name).startswith(_TV_BROADCASTERS):
+        return False
+    path = url.split("?", 1)[0].lower()
+    tv_hint = (bool(_TV_NAME_RE.search(name)) or bool(re.search(r"\(\d{3,4}p\)", name))   # „(720p)“ = Bild
+               or "tv" in path.split("//", 1)[-1].split("/", 1)[-1] or "video" in path)
+    if tv_hint:
+        return False
+    return bool(_RADIO_URL_RE.search(url) or _RADIO_NAME_RE.search(name))
+
+
 def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[Station]:
     result = []
     for e in parse_m3u(text):
@@ -200,8 +224,12 @@ def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[St
         notes = [label for mark, label in _MARKERS.items() if mark in raw]
         name = _CIRCLED_RE.sub("", raw).strip()
         tags = ", ".join([t for t in e.group.split(";") if t] + notes)
+        entry_kind = "radio" if kind == "tv" and looks_like_radio(name, e.url) else kind
+        if entry_kind != kind:
+            notes.append("Radio")
+            tags = ", ".join([t for t in e.group.split(";") if t] + notes)
         result.append(Station(
-            name=name, url=e.url, kind=kind, country=country or e.attrs.get("tvg-country", "").lower(),
+            name=name, url=e.url, kind=entry_kind, country=country or e.attrs.get("tvg-country", "").lower(),
             logo=e.logo, group=e.group, tags=tags, uuid=e.attrs.get("tvg-id", ""),
             epg_id=e.attrs.get("tvg-id", ""),
             user_agent=e.attrs.get("vlc:http-user-agent", "") or e.attrs.get("http-user-agent", ""),

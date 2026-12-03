@@ -162,3 +162,24 @@ def test_srg_livestreams_and_resolve():
         streams.resolve_srg("urn:rts:video:2", get=fake_get)
     with pytest.raises(PermissionError, match="Kopierschutz"):
         streams.resolve_srg("urn:srf:video:1", get=fake_get)
+
+
+def test_radio_stations_in_tv_lists_are_recognised():
+    cases = {
+        ("Today FM", "https://live-bauerie.sharp-stream.com/TDAAC"): True,
+        ("Radio Nova", "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIONOVA.mp3"): True,
+        ("BBC Radio 2", "https://lsn.lv/bbcradio.m3u8?station=bbc_radio_two"): True,
+        ("Dankó Rádió", "https://icast.connectmedia.hu/4747/mr7.aac"): True,
+        ("Radio Bremen", "https://rbhlslive.akamaized.net/hls/live/2020435/rbfs/master.m3u8"): False,
+        ("Radio Ibiza", "https://str48.fluid.stream/RadioIbizaTV/livestream/playlist.m3u8"): False,
+        ("Rai Radio 2 Visual Radio", "https://mediapolis.rai.it/relinker/x"): False,
+        ("Radio RAM (1080p)", "https://x.cdn77.org/live/RadioRAM/playlist.m3u8"): False,
+        ("Antena 3", "http://177.10.184.193:8000/play/a06a/index.m3u8"): False,
+        ("Das Erste", "https://daserste.akamaized.net/master.m3u8"): False,
+    }
+    for (name, url), expected in cases.items():
+        assert streams.looks_like_radio(name, url) is expected, name
+    text = ('#EXTM3U\n#EXTINF:-1,Today FM\nhttps://live-bauerie.sharp-stream.com/TDAAC\n'
+            '#EXTINF:-1,Das Erste\nhttps://daserste.akamaized.net/master.m3u8\n')
+    st = streams.stations_from_m3u(text, "tv")
+    assert [(s.name, s.kind, "Radio" in s.tags) for s in st] == [("Today FM", "radio", True), ("Das Erste", "tv", False)]

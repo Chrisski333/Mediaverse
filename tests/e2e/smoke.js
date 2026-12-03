@@ -53,6 +53,9 @@ function makeMedia(dir) {
     + '<h1>Testsendung</h1><video controls src="sendung.mp4"></video></body></html>');
   fs.writeFileSync(path.join(hls, 'podcast.html'), '<html><head><title>Podcastfolge</title></head><body>'
     + '<h1>Podcastfolge</h1><audio controls src="folge.mp3"></audio></body></html>');
+  // HLS nur mit Ton (z. B. Radiosender in einer TV-Liste)
+  ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:duration=30', '-c:a', 'aac', '-f', 'hls', '-hls_time', '2',
+    '-hls_playlist_type', 'vod', path.join(hls, 'nurton.m3u8')]);
   // HLS mit MPEG-2-Video und MP2-Ton (wie bei manchen TV-Sendern) – kann Chromium nicht dekodieren
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=30',
     '-c:v', 'mpeg2video', '-b:v', '3M', '-g', '25', '-c:a', 'mp2', '-shortest',
@@ -114,7 +117,9 @@ function serve(dir) {
       return;
     }
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Access-Control-Allow-Origin': '*' });
+    // /nocors/…: wie viele Sender-CDNs ohne CORS-Freigabe
+    const cors = req.url.startsWith('/nocors/') ? {} : { 'Access-Control-Allow-Origin': '*' };
+    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', ...cors });
     fs.createReadStream(file).pipe(res);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -257,6 +262,13 @@ async function main() {
       return v && v.src.startsWith('blob:') && v.videoWidth > 0 && v.currentTime > 1;
     }, null, { timeout: 30000 });
     check(true, 'HLS-Stream läuft über hls.js');
+    await openUrl(`${base}/nocors/live.m3u8`);
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return v && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    const noCorsMode = await win.evaluate(() => (document.querySelector('.np-video video').src.startsWith('blob:') ? 'hls.js' : 'Umwandlung'));
+    check(noCorsMode === 'hls.js', `HLS-Stream ohne CORS-Freigabe läuft direkt über hls.js (nicht über die Umwandlung) – ${noCorsMode}`);
     await openUrl(`${base}/mpeg2.m3u8`);
     await win.waitForFunction(() => {
       const v = document.querySelector('.np-video video');
@@ -304,6 +316,10 @@ ${base}/live.m3u8
 ${base}/live.m3u8?2
 #EXTINF:-1 group-title="Test",CDN-Sender
 ${base}/cdn/sender-live
+#EXTINF:-1 group-title="Test",Testradio FM
+${base}/radio.mp3
+#EXTINF:-1 group-title="Test",Nachrichtenkanal
+${base}/nurton.m3u8
 `);
     await nav('tv');
     await win.click('#content > .page:not([hidden]) .page-header .btn:has-text("M3U-Liste laden")');
@@ -332,6 +348,37 @@ ${base}/cdn/sender-live
       return v && v.videoWidth > 0 && v.currentTime > 1 && document.querySelector('.pb-title').textContent === 'CDN-Sender';
     }, null, { timeout: 60000 });
     check(true, 'TV-Sender ohne .m3u8-Endung hinter einem CDN, das fremde Programme abweist');
+
+    console.log('Radiosender in TV-Listen');
+    await nav('tv');
+    const names = () => win.$$eval('#content > .page:not([hidden]) .vtable .row .c-name', (els) => els.map((e) => e.textContent.trim()));
+    check(!(await names()).some((n) => n.includes('Testradio FM')), 'Radiosender sind in der TV-Liste standardmäßig ausgeblendet');
+    await win.click('.check-inline input');
+    await win.waitForFunction(() => [...document.querySelectorAll('#content > .page:not([hidden]) .vtable .row .c-name')]
+      .some((e) => e.textContent.includes('Testradio FM')));
+    check(true, 'Schalter „Radiosender anzeigen“ blendet sie ein');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Testradio FM") .c-name');
+    await win.waitForFunction(() => {
+      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
+      return document.querySelector('.pb-title').textContent === 'Testradio FM' && m * 60 + sec >= 2
+        && document.querySelector('.np-video').hidden;
+    }, null, { timeout: 30000 });
+    check(true, 'Radiosender aus der TV-Liste läuft über die Audio-Wiedergabe');
+    await win.click('.check-inline input');
+    await nav('tv');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Nachrichtenkanal") .c-name');
+    await win.waitForFunction(() => {
+      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
+      return document.querySelector('.pb-title').textContent === 'Nachrichtenkanal' && m * 60 + sec >= 2
+        && document.querySelector('.np-video').hidden;
+    }, null, { timeout: 60000 });
+    check(true, 'TV-Stream ohne Bild wird automatisch als Radio abgespielt');
+    await nav('tv');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("CDN-Sender") .c-name');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'CDN-Sender' && v && v.currentTime > 1;
+    }, null, { timeout: 60000 });
 
     console.log('Bild-in-Bild beim Fernsehen');
     await win.click('#playerbar [data-a="pip"]');

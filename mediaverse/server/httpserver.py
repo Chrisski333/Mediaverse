@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import os
 import queue
@@ -18,6 +19,12 @@ from mediaverse.server.api import Api, ApiError, track_dict
 from mediaverse.server.video import stream_transcode
 
 Route = tuple[str, re.Pattern, Callable[..., Any]]
+log = logging.getLogger("mediaverse.http")
+
+
+def _redact(url: str) -> str:
+    """Zugangsdaten/Token in Adressen nicht ins Protokoll schreiben."""
+    return re.sub(r"([?&](token|hdnts|key|auth)[^=]*=)[^&]+", r"\1…", url)
 
 
 class Server(ThreadingHTTPServer):
@@ -210,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:  # pragma: no cover - Sicherheitsnetz
+            log.exception("Fehler bei %s %s", method, url.path)
             try:
                 self._error(str(exc) or exc.__class__.__name__, 500)
             except OSError:
@@ -343,4 +351,5 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:
+            log.warning("Umwandlung fehlgeschlagen für %s: %s", _redact(spec.get("url", "")), exc)
             api.bus.publish("video.error", {"session": session_id, "message": str(exc)})

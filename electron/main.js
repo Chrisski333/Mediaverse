@@ -163,7 +163,11 @@ function buildMenu() {
         { role: 'toggleDevTools', label: 'Entwicklerwerkzeuge' },
       ],
     },
-    { label: 'Hilfe', submenu: [{ label: 'Über Mediaverse Player', click: cmd('about') }] },
+    { label: 'Hilfe', submenu: [
+      { label: 'Fehlerprotokoll anzeigen', click: cmd('show-log') },
+      { type: 'separator' },
+      { label: 'Über Mediaverse Player', click: cmd('about') },
+    ] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

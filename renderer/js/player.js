@@ -137,6 +137,7 @@ class VideoEngine {
       throw err;
     }
     if (id !== this.loadId) return;
+    if (!this.info.has_video && this.player.current?.kind === 'tv') { this.player.switchToAudio(); return; }
     this.player.onInfo(this.info);
     if (this.info.duration) this.player.onDuration(this.info.duration);
     if (this.info.direct) {
@@ -195,7 +196,15 @@ class VideoEngine {
       // hls.js überspringt Videoformate, die es nicht kennt (z. B. MPEG-2), und spielt dann nur den Ton.
       // Bei TV-Sendern und Videos stattdessen über das Backend umwandeln.
       if (this.hls === hls && !data.video && ['tv', 'video'].includes(this.player.current?.kind)) {
-        this.fallback('HLS: Videoformat wird vom Browser nicht unterstützt');
+        // Kein Bild: entweder ein Videoformat, das hls.js nicht kennt (z. B. MPEG-2) → umwandeln,
+        // oder ein reiner Radiostream → als Radio abspielen. libmpv entscheidet.
+        const id = this.loadId;
+        const item = this.player.current;
+        api.post('/api/video/probe', { url: this.url, options: item.options || {} }).then((info) => {
+          if (id !== this.loadId) return;
+          if (!info.has_video && item.kind === 'tv') this.player.switchToAudio();
+          else this.fallback('HLS: Videoformat wird vom Browser nicht unterstützt');
+        }).catch(() => { if (id === this.loadId) this.fallback('HLS: Videoformat wird vom Browser nicht unterstützt'); });
       }
     });
     hls.loadSource(url);
@@ -473,6 +482,14 @@ export class Player extends EventTarget {
     if (!item) return;
     item.kind = 'tv';
     this.loadCurrent(this.position);
+  }
+
+  // TV-Stream ohne Bild (z. B. Radiosender in einer TV-Liste) über die Audio-Wiedergabe abspielen
+  switchToAudio() {
+    const item = this.current;
+    if (!item || item.online) return;
+    item.kind = 'radio';
+    this.loadCurrent();
   }
 
   advance(auto = false, step = 1) {
