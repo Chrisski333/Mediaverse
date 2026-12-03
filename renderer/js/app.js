@@ -355,7 +355,7 @@ class App {
       if (e.target.closest('input, select, textarea') || document.querySelector('.modal-back')) return;
       const p = this.player;
       const key = e.key;
-      if (key === ' ') { e.preventDefault(); p.playPause(); } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) { p.seekRelative(10); } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) { p.seekRelative(-10); } else if (key === 'm' || key === 'M') { p.toggleMute(); } else if (key === 'f' || key === 'F') { this.toggleFullscreen(); } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) { this.toggleFullscreen(false); } else return;
+      if (key === ' ') { e.preventDefault(); p.playPause(); } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) { p.seekRelative(10); } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) { p.seekRelative(-10); } else if (key === 'm' || key === 'M') { p.toggleMute(); } else if (key === 'f' || key === 'F') { this.toggleFullscreen(); } else if (key === 'p' || key === 'P') { p.togglePip(); } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) { this.toggleFullscreen(false); } else return;
       this.armIdle();
     });
   }
@@ -405,7 +405,8 @@ class App {
     const info = await window.native.appInfo();
     modal({
       title: 'Über Mediaverse Player',
-      body: h(`<div><p><b>Mediaverse Player ${esc(info.version)}</b><br>Media-Player für Windows, macOS und Linux.</p>
+      body: h(`<div><img src="img/icon-256.png" alt="" width="96" height="96" style="float:left;margin:0 16px 8px 0">
+        <p><b>Mediaverse Player ${esc(info.version)}</b><br>Media-Player für Windows, macOS und Linux.</p>
         <p class="hint">Oberfläche: Electron ${esc(info.electron)} (Chromium ${esc(info.chrome)}) · Wiedergabe: libmpv ·
         Backend: Python ${esc(this.state.version)}<br>CD-Daten: MusicBrainz · Radio: radio-browser.info · TV: iptv-org</p></div>`),
       buttons: [{ label: 'OK', primary: true }],

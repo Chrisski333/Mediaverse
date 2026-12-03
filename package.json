@@ -1,7 +1,7 @@
 {
   "name": "mediaverse-player",
   "productName": "Mediaverse Player",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Plattformübergreifender Media-Player für Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV",
   "homepage": "https://github.com/Chrisski333/Mediaverse_Player",
   "repository": {
@@ -29,6 +29,7 @@
     "files": [
       "electron/**",
       "renderer/**",
+      "assets/icon.png",
       "node_modules/hls.js/dist/hls.min.js",
       "package.json"
     ],
@@ -63,7 +64,8 @@
       "desktop": {
         "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
       },
-      "maintainer": "Mediaverse Player"
+      "maintainer": "Mediaverse Player",
+      "icon": "assets/icon.png"
     },
     "nsis": {
       "oneClick": false,
@@ -83,7 +85,8 @@
         "libsecret-1-0",
         "libmpv2 | libmpv1"
       ]
-    }
+    },
+    "icon": "assets/icon.png"
   },
   "author": {
     "name": "Mediaverse Player"

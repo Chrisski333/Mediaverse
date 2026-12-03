@@ -2,6 +2,7 @@
 import { coverHtml, menuButton, showMenu } from '../components.js';
 import { icon } from '../icons.js';
 import { esc, formatDuration, h } from '../util.js';
+import { detailText, fetchNow, showSchedule } from '../epg.js';
 
 function trackLabel(t) {
   const bits = [];
@@ -23,13 +24,17 @@ export class NowPlayingPage {
         <button class="btn" data-m="audio">${icon('volume')}Audio</button>
         <button class="btn" data-m="subs">${icon('subtitles')}Untertitel</button>
         <button class="btn" data-m="speed">${icon('speed')}<span>Tempo 1×</span></button>
+        <button class="btn" data-a="pip" title="Video in einem kleinen, schwebenden Fenster zeigen (P)">${icon('pip')}Bild-in-Bild</button>
+        <button class="btn" data-a="epg" hidden title="Programm dieses Senders">${icon('clock')}Programm</button>
+        <span class="np-epg"></span>
         <span style="flex:1"></span>
         <button class="icon-btn on" data-a="queue" title="Warteschlange ein-/ausblenden">${icon('queue')}</button>
       </div>
       <div class="np-body">
         <div class="np-stage">
           <div class="np-audio"></div>
-          <div class="np-video" hidden><div class="video-msg" hidden><div class="spinner"></div><div class="msg-text"></div></div></div>
+          <div class="np-video" hidden><div class="video-msg" hidden><div class="spinner"></div><div class="msg-text"></div></div>
+          <div class="pip-msg">${icon('pip')}<div>Das Video wird im Bild-in-Bild-Fenster abgespielt.</div></div></div>
         </div>
         <aside class="np-queue">
           <header><h3>Als Nächstes</h3><button class="btn" data-a="clear">Leeren</button></header>
@@ -66,6 +71,20 @@ export class NowPlayingPage {
       e.currentTarget.classList.toggle('on', !this.queuePanel.hidden);
     });
     this.el.querySelector('[data-a="clear"]').addEventListener('click', () => p.clearQueue());
+    this.epgBtn = this.el.querySelector('[data-a="epg"]');
+    this.epgLine = this.el.querySelector('.np-epg');
+    this.epgBtn.addEventListener('click', () => {
+      const item = p.current;
+      if (item) showSchedule({ name: item.title, epg_id: item.epg_id });
+    });
+    p.addEventListener('current', () => this.updateEpg());
+    setInterval(() => this.updateEpg(), 60000);
+    this.pipBtn = this.el.querySelector('[data-a="pip"]');
+    this.pipBtn.addEventListener('click', () => p.togglePip());
+    p.addEventListener('pip', (e) => {
+      this.pipBtn.classList.toggle('on', e.detail);
+      this.videoView.classList.toggle('pip-active', e.detail);
+    });
     this.queueEl.addEventListener('dblclick', (e) => {
       const it = e.target.closest('.queue-item');
       if (it) p.jumpTo(Number(it.dataset.i));
@@ -107,6 +126,28 @@ export class NowPlayingPage {
   }
 
   onShow() { return Promise.resolve(); }
+
+  // Aktuelle und nächste Sendung bei TV- und Radiosendern
+  async updateEpg() {
+    const item = this.player.current;
+    const isStation = item && ['tv', 'radio'].includes(item.kind);
+    if (!isStation || !this.ctx.state.settings.epg_enabled) {
+      this.epgLine.textContent = '';
+      this.epgBtn.hidden = true;
+      return;
+    }
+    try {
+      const res = await fetchNow(item.epg_country || '', [{ url: item.url, name: item.title, epg_id: item.epg_id }]);
+      if (this.player.current !== item) return;
+      const info = res.items?.[item.url];
+      this.epgLine.textContent = detailText(info);
+      this.epgLine.title = info?.now?.desc || '';
+      this.epgBtn.hidden = !info;
+    } catch (_) {
+      this.epgLine.textContent = '';
+      this.epgBtn.hidden = true;
+    }
+  }
 
   titleMenu() {
     const info = this.player.info || {};
@@ -157,5 +198,6 @@ export class NowPlayingPage {
     this.btn.audio.hidden = !video || tracks.filter((t) => t.type === 'audio').length < 2;
     this.btn.subs.hidden = !video || !tracks.some((t) => t.type === 'sub');
     this.btn.speed.hidden = !video;
+    this.pipBtn.hidden = !video || !document.pictureInPictureEnabled;
   }
 }

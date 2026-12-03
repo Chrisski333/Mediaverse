@@ -59,9 +59,26 @@ function makeMedia(dir) {
   return dir;
 }
 
+// Simulierte Audio-CD mit vielen Titeln (AIFF-Dateien + .TOC.plist wie unter macOS)
+function makeCd(dir, count = 30) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tracks = [];
+  for (let i = 1; i <= count; i += 1) {
+    ffmpeg(['-f', 'lavfi', '-i', `sine=frequency=${200 + i * 20}:duration=2`, '-ac', '2', '-ar', '44100',
+      path.join(dir, `${i} Audio Track.aiff`)]);
+    tracks.push(`<dict><key>Point</key><integer>${i}</integer><key>Start Block</key><integer>${(i - 1) * 150}</integer></dict>`);
+  }
+  fs.writeFileSync(path.join(dir, '.TOC.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Sessions</key><array><dict>
+<key>Leadout Block</key><integer>${count * 150}</integer>
+<key>Track Array</key><array>${tracks.join('')}</array></dict></array></dict></plist>`);
+  return dir;
+}
+
 function serve(dir) {
   const http = require('http');
-  const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t', '.mp3': 'audio/mpeg' };
+  const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t', '.mp3': 'audio/mpeg',
+    '.m3u': 'audio/x-mpegurl', '.xml': 'application/xml' };
   const server = http.createServer((req, res) => {
     const file = path.join(dir, path.basename(decodeURIComponent(req.url.split('?')[0])));
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
@@ -85,12 +102,14 @@ async function main() {
     library_folders: [media], theme: process.env.E2E_THEME || 'dark', musicbrainz_lookup: false,
   }));
 
+  const cdDir = makeCd(path.join(tmp, 'cd'));
+  const ripDir = path.join(tmp, 'rips');
   const app = await electron.launch({
     // E2E_EXECUTABLE: fertig gebaute App testen (z. B. dist/linux-unpacked/mediaverse-player)
     executablePath: process.env.E2E_EXECUTABLE || require(path.join(ROOT, 'node_modules', 'electron')),
     args: process.env.E2E_EXECUTABLE ? ['--no-sandbox'] : [ROOT, '--no-sandbox'],
     cwd: ROOT,
-    env: { ...process.env, MEDIAVERSE_HOME: home, MEDIAVERSE_MPV_OPTS: process.env.MEDIAVERSE_MPV_OPTS || 'ao=null' },
+    env: { ...process.env, MEDIAVERSE_HOME: home, MEDIAVERSE_TEST_DRIVE: cdDir, MEDIAVERSE_MPV_OPTS: process.env.MEDIAVERSE_MPV_OPTS || 'ao=null' },
   });
   if (process.env.E2E_DEBUG) {
     app.process().stderr.on('data', (d) => process.stderr.write(`[main] ${d}`));
@@ -165,6 +184,21 @@ async function main() {
     check(true, 'Spulen');
     await shot('08-video-direkt');
 
+    console.log('Bild-in-Bild');
+    await win.click('.np-toolbar [data-a="pip"]');
+    await win.waitForFunction(() => document.pictureInPictureElement === document.querySelector('.np-video video'), null, { timeout: 10000 });
+    check(true, 'Video läuft im Bild-in-Bild-Fenster');
+    await nav('songs');
+    const t0 = await win.evaluate(() => document.querySelector('.np-video video').currentTime);
+    await win.waitForTimeout(1500);
+    const pipState = await win.evaluate(() => ({
+      pip: !!document.pictureInPictureElement, t: document.querySelector('.np-video video').currentTime,
+    }));
+    check(pipState.pip && pipState.t > t0, 'Bild-in-Bild bleibt beim Seitenwechsel aktiv und das Video läuft weiter');
+    await win.click('#playerbar [data-a="pip"]');
+    await win.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 10000 });
+    check(true, 'Bild-in-Bild beendet');
+
     console.log('Streams (lokaler Testserver)');
     const server = await serve(path.join(media, '..', 'streams'));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -179,6 +213,41 @@ async function main() {
     await win.waitForFunction(() => document.querySelector('.pb-title').textContent.includes('radio.mp3')
       && Number(document.querySelector('#seek').value) > 1.5, null, { timeout: 30000 });
     check(true, 'Audio-Stream (Radio) läuft über das Backend');
+    await win.click('#playerbar [data-a="stop"]');
+
+    console.log('TV mit Programmführer (M3U mit x-tvg-url, XMLTV)');
+    const xt = (t) => `${new Date(t * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14)} +0000`;
+    const now = Math.floor(Date.now() / 1000);
+    const streamsDir = path.join(media, '..', 'streams');
+    fs.writeFileSync(path.join(streamsDir, 'epg.xml'), `<?xml version="1.0" encoding="UTF-8"?><tv>
+      <channel id="Test.Eins.de"><display-name>Test Eins</display-name></channel>
+      <programme start="${xt(now - 600)}" stop="${xt(now + 1200)}" channel="Test.Eins.de"><title>Nachrichten am Abend</title><desc>Aktuelles aus aller Welt</desc></programme>
+      <programme start="${xt(now + 1200)}" stop="${xt(now + 5400)}" channel="Test.Eins.de"><title>Der große Film</title></programme>
+    </tv>`);
+    fs.writeFileSync(path.join(streamsDir, 'sender.m3u'), `#EXTM3U x-tvg-url="${base}/epg.xml"
+#EXTINF:-1 tvg-id="TestEins.de@HD" group-title="Test",Test Eins HD
+${base}/live.m3u8
+#EXTINF:-1 group-title="Test",Ohne Programm
+${base}/live.m3u8?2
+`);
+    await nav('tv');
+    await win.click('#content > .page:not([hidden]) .page-header .btn:has-text("M3U-Liste laden")');
+    await win.fill('.modal input', `${base}/sender.m3u`);
+    await win.click('.modal .btn.primary');
+    await win.waitForFunction(() => [...document.querySelectorAll('#content > .page:not([hidden]) .vtable .row .c-epg')]
+      .some((c) => c.textContent.includes('Nachrichten am Abend')), null, { timeout: 30000 });
+    check(true, 'Spalte „Jetzt läuft“ zeigt die laufende Sendung');
+    await shot('11b-tv-epg');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Test Eins") .c-name');
+    await win.waitForFunction(() => /Jetzt: .*Nachrichten am Abend · Danach: .*Der große Film/
+      .test(document.querySelector('.np-epg').textContent), null, { timeout: 30000 });
+    check(true, 'Aktuelle Wiedergabe zeigt jetzt/danach');
+    await win.click('.np-toolbar [data-a="epg"]');
+    await win.waitForSelector('.modal .epg-row.current');
+    const progs = await win.$$eval('.modal .epg-title', (els) => els.map((e) => e.textContent));
+    check(progs.join('|') === 'Nachrichten am Abend|Der große Film', 'Programm-Dialog listet die Sendungen');
+    await shot('11c-tv-programm');
+    await win.keyboard.press('Escape');
     await win.click('#playerbar [data-a="stop"]');
     server.close();
 
@@ -206,12 +275,44 @@ async function main() {
       console.log('DVD-Test übersprungen (dvdauthor nicht installiert)');
     }
 
-    console.log('Weitere Seiten');
+    console.log('Audio-CD (simuliert, 30 Titel)');
     await nav('disc');
-    await win.waitForSelector('#content > .page:not([hidden]) .empty');
-    await shot('09-disc');
+    await win.waitForSelector('#content > .page:not([hidden]) .cd-table .row');
+    const overlap = await win.evaluate(() => {
+      const bar = document.querySelector('#playerbar').getBoundingClientRect().top;
+      const visible = [...document.querySelectorAll('#content > .page:not([hidden]) .cd-table .row')]
+        .filter((r) => r.getBoundingClientRect().height > 0 && r.checkVisibility());
+      const host = document.querySelector('.cd-table-host').getBoundingClientRect();
+      const panel = document.querySelector('.disc-panel').getBoundingClientRect();
+      return { bar, hostBottom: host.bottom, panelBottom: panel.bottom, rows: visible.length };
+    });
+    check(overlap.panelBottom <= overlap.bar + 1 && overlap.hostBottom <= overlap.bar + 1,
+      `CD-Titelliste bleibt oberhalb der Player-Leiste (${JSON.stringify(overlap)})`);
+    await shot('09-cd');
+    await win.dblclick('.cd-table .row[data-i="2"] .c-number');
+    await win.waitForFunction(() => document.querySelector('.pb-title').textContent === 'Titel 3', null, { timeout: 15000 });
+    check(true, 'CD-Titel wird abgespielt');
+    await win.click('#playerbar [data-a="stop"]');
+    // nur Titel 1 und 2 rippen
+    await win.evaluate(() => {
+      document.querySelectorAll('.cd-table input[data-sel]').forEach((c) => {
+        if (Number(c.dataset.sel) > 2 && c.checked) c.click();
+      });
+    });
+    await win.fill('[data-r="folder"]', ripDir);
+    await win.selectOption('[data-r="format"]', 'mp3');
+    await win.click('[data-a="rip"]');
+    await win.waitForFunction(() => /^Fertig/.test(document.querySelector('.rip-status').textContent), null, { timeout: 60000 });
+    const ripped = fs.readdirSync(ripDir, { recursive: true }).filter((f) => String(f).endsWith('.mp3'));
+    check(ripped.length >= 2, `CD gerippt (${ripped.length} Dateien)`);
+    await shot('09b-cd-gerippt');
+
+    console.log('Weitere Seiten');
     await nav('radio');
     await win.waitForTimeout(4000);
+    const collections = await win.$$eval('.radio-source .collections option', (els) => els.map((e) => e.textContent));
+    check(collections.includes('Hochschulradios (Deutschland)') && collections.includes('Lokalradios NRW')
+      && collections.includes('Irland') && collections.includes('Vereinigtes Königreich'), `Radio-Sammlungen: ${collections.join(', ')}`);
     await shot('10-radio');
     await nav('tv');
     await win.waitForTimeout(4000);

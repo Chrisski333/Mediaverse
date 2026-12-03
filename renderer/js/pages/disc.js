@@ -138,7 +138,7 @@ export class DiscPage {
             <select data-a="release" hidden></select>
           </div>
         </div></div>
-      <div class="cd-table-host" style="display:flex;min-height:240px;flex:1"></div>
+      <div class="cd-table-host"></div>
       <fieldset><legend>CD rippen</legend><div class="form-rows">
         <label>Format</label><div class="inline"><select data-r="format">${formats}</select>
           <label>Qualität</label><select data-r="quality">${qualities}</select></div>
@@ -155,7 +155,7 @@ export class DiscPage {
     const table = new VirtualTable({
       sortable: false,
       columns: [
-        { key: 'sel', label: '', width: '34px', render: (r) => `<input type="checkbox" data-sel="${r.number}" ${r.selected ? 'checked' : ''}>` },
+        { key: 'sel', label: '', width: '44px', render: (r) => `<input type="checkbox" data-sel="${r.number}" ${r.selected ? 'checked' : ''}>` },
         { key: 'number', label: '#', width: '40px', num: true, render: (r) => r.number },
         { key: 'title', label: 'Titel', width: '2fr', render: (r) => `<input type="text" data-t="${r.number}" value="${esc(r.title)}">` },
         { key: 'artist', label: 'Interpret', width: '1.2fr', render: (r) => `<input type="text" data-ar="${r.number}" value="${esc(r.artist)}" placeholder="${esc(cd.artist)}">` },

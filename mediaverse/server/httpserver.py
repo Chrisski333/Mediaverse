@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+from mediaverse.core import cdreader
 from mediaverse.server.api import Api, ApiError, track_dict
 from mediaverse.server.video import stream_transcode
 
@@ -27,6 +28,7 @@ class Server(ThreadingHTTPServer):
         self.api = api
         self.token = token
         self.routes: list[Route] = build_routes(api)
+        self.cd_reader_factory = cdreader.CdAudioReader   # in Tests austauschbar
         super().__init__(("127.0.0.1", port), Handler)
 
     @property
@@ -92,6 +94,10 @@ def build_routes(api: Api) -> list[Route]:
         ("POST", r"/api/cd/rip/cancel", lambda q, b: api.rip_cancel()),
         # Radio & TV
         ("GET", r"/api/radio", lambda q, b: api.radio_search(_q(q, "name"), _q(q, "country"), _q(q, "tag"))),
+        ("GET", r"/api/radio/collections", lambda q, b: api.radio_collections()),
+        ("GET", r"/api/radio/collection", lambda q, b: api.radio_collection(_q(q, "key"))),
+        ("POST", r"/api/epg/now", lambda q, b: api.epg_now(b.get("country", ""), b.get("stations", []))),
+        ("GET", r"/api/epg/schedule", lambda q, b: api.epg_schedule(_q(q, "epg_id"), _q(q, "name"))),
         ("POST", r"/api/radio/click", lambda q, b: api.radio_click(b.get("uuid", ""))),
         ("GET", r"/api/tv", lambda q, b: api.tv(_q(q, "country"), _q(q, "category"), _q(q, "url"))),
     ]
@@ -171,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 if thumb is None:
                     return self._error("Kein Vorschaubild", 404)
                 return self._file(thumb)
+            if method == "GET" and url.path == "/cd/audio.wav":
+                return self._cd_audio(query)
             m = re.match(r"/video/stream/([0-9a-f]+)$", url.path)
             if method == "GET" and m:
                 return self._transcode(m.group(1))
@@ -271,6 +279,39 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
+
+    def _cd_audio(self, query: dict, factory=None) -> None:  # noqa: ANN001
+        """Audio-CD-Titel als WAV mit Range-Unterstützung (zum Spulen)."""
+        device, lba, count = _q(query, "device"), int(_q(query, "lba")), int(_q(query, "count"))
+        if count <= 0 or lba < 0:
+            return self._error("Ungültiger Bereich", 400)
+        total = cdreader.WAV_HEADER_BYTES + count * cdreader.SECTOR_BYTES
+        start, end, status = 0, total - 1, 200
+        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), total - 1) if m.group(2) else total - 1
+            else:
+                start = max(0, total - int(m.group(2)))
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            status = 206
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.end_headers()
+        kwargs = {"factory": factory or self.server.cd_reader_factory}
+        for chunk in cdreader.iter_wav(device, lba, count, start, end, **kwargs):
+            self.wfile.write(chunk)
 
     def _transcode(self, session_id: str) -> None:
         api = self.server.api

@@ -26,6 +26,8 @@ DEFAULTS: dict[str, Any] = {
     "radio_favorites": [],
     "tv_favorites": [],
     "tv_country": "de",
+    "epg_enabled": True,
+    "epg_sources": [],
     "custom_playlists_m3u": [],
     "dvd_device": "",
     "window_geometry": "",

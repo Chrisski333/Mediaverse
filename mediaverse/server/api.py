@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import sys
+import json
 import threading
+import time
+import urllib.parse
 from dataclasses import asdict
 from pathlib import Path
 
 from mediaverse import APP_NAME, __version__
-from mediaverse.core import discs, streams
+from mediaverse.core import cdreader, discs, epg, streams
+from mediaverse.core.epg import EpgStore
 from mediaverse.core.cd import CdInfo, apply_release, download_cover, lookup_musicbrainz, read_toc
 from mediaverse.core.discs import Drive
 from mediaverse.core.formats import PLAYLIST_EXTENSIONS, is_stream_url, media_kind
@@ -16,7 +20,7 @@ from mediaverse.core.library import Library, Track, read_metadata
 from mediaverse.core.media import MediaItem
 from mediaverse.core.playlist_files import load_playlist_file
 from mediaverse.core.ripper import FORMATS, QUALITY_LABELS, RipCancelled, build_target, rip_track
-from mediaverse.paths import cover_cache_dir
+from mediaverse.paths import cover_cache_dir, data_dir
 from mediaverse.server.audio import AudioEngine
 from mediaverse.server.events import EventBus
 from mediaverse.server.video import TranscodeSessions, probe, thumbnail
@@ -70,6 +74,10 @@ class Api:
         self._scan_lock = threading.Lock()
         self._scanning = False
         self._rip_cancel: threading.Event | None = None
+        self.epg = EpgStore(data_dir() / "epg")
+        self.epg_playlist_urls: list[str] = []   # EPG-Adressen aus geladenen M3U-Listen
+        self.base_url = ""          # wird nach dem Start des HTTP-Servers gesetzt
+        self.token = ""
 
     # ------------------------------------------------------------------ Allgemein
 
@@ -270,12 +278,20 @@ class Api:
             if t.source_file:
                 items.append(MediaItem(t.source_file, t.title, t.artist or info.artist, info.album,
                                        t.duration, cover, "cd"))
-            else:
+            elif self.audio.cdda_supported:
                 start = (t.offset - first) / 75.0
                 items.append(MediaItem("cdda://", t.title, t.artist or info.artist, info.album, t.duration,
                                        cover, "cd", options={"cdrom-device": drive.device,
                                                              "start": f"{start:.3f}",
                                                              "end": f"{start + t.duration:.3f}"}))
+            elif cdreader.supported():
+                # libmpv ohne CD-Unterstützung (z. B. Windows): Backend liest die Sektoren selbst
+                query = urllib.parse.urlencode({"device": drive.device, "lba": t.offset - cdreader.LEAD_IN,
+                                                "count": t.length, "token": self.token})
+                items.append(MediaItem(f"{self.base_url}/cd/audio.wav?{query}", t.title, t.artist or info.artist,
+                                       info.album, t.duration, cover, "cd"))
+            else:
+                raise ApiError("Audio-CDs können auf diesem System nicht abgespielt werden.")
         return [item_dict(i) for i in items]
 
     def rip(self, device: str, numbers: list[int], fmt: str, quality: str, folder: str, template: str,
@@ -311,6 +327,7 @@ class Api:
                                                  "title": track.title, "number": track.number})
                     try:
                         rip_track(info, track, drive.device, target, fmt, quality, cover,
+                                  direct_read=not self.audio.cdda_supported and cdreader.supported(),
                                   progress=lambda f, i=i, t=track: bus.publish(
                                       "rip.progress", {"index": i, "total": len(tracks), "fraction": f,
                                                        "title": t.title, "number": t.number}),
@@ -348,13 +365,40 @@ class Api:
             raise ApiError(str(exc), 502) from exc
         return [s.to_dict() for s in result]
 
+    def radio_collections(self) -> list[dict]:
+        return [{"key": c.key, "label": c.label} for c in streams.RADIO_COLLECTIONS.values()]
+
+    def radio_collection(self, key: str) -> list[dict]:
+        col = streams.RADIO_COLLECTIONS.get(key)
+        if col is None:
+            raise ApiError("Unbekannte Sammlung", 404)
+        cache = data_dir() / "cache" / f"radio-{key}.json"
+        cached = None
+        try:
+            cached = json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        if cached and time.time() - cached.get("time", 0) < 6 * 3600:
+            return cached["stations"]
+        try:
+            stations = [st.to_dict() for st in streams.fetch_collection(self.radio, col)]
+        except Exception as exc:
+            if cached:  # ohne Netz: letzte bekannte Liste verwenden
+                return cached["stations"]
+            raise ApiError(str(exc), 502) from exc
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"time": time.time(), "stations": stations}, ensure_ascii=False),
+                         encoding="utf-8")
+        return stations
+
     def radio_click(self, uuid: str) -> None:
         threading.Thread(target=self.radio.count_click, args=(uuid,), daemon=True).start()
 
     def tv(self, country: str = "", category: str = "", url: str = "") -> list[dict]:
         try:
             if url:
-                result = streams.fetch_m3u_url(url)
+                result, epg_urls = streams.fetch_m3u_url(url)
+                self.epg_playlist_urls = list(dict.fromkeys(self.epg_playlist_urls + epg_urls))
             elif category:
                 result = streams.fetch_tv_category(category)
             else:
@@ -364,6 +408,32 @@ class Api:
         except Exception as exc:
             raise ApiError(str(exc), 502) from exc
         return [s.to_dict() for s in result]
+
+    # ------------------------------------------------------------------ Programmführer
+
+    def epg_sources(self, country: str = "") -> list[str]:
+        if not self.settings.get("epg_enabled"):
+            return []
+        code = {"gb": "uk"}.get(country.lower(), country.lower())
+        return list(dict.fromkeys(epg.DEFAULT_SOURCES.get(code, []) + list(self.settings.get("epg_sources") or [])
+                                  + self.epg_playlist_urls))
+
+    def epg_now(self, country: str, stations: list[dict]) -> dict:
+        loading = self.epg.ensure(self.epg_sources(country), on_done=lambda url, err: self.bus.publish(
+            "epg.updated", {"url": url, "error": err}))
+        items = {}
+        for st in stations:
+            info = self.epg.now_next(st.get("epg_id", ""), st.get("name", ""))
+            if info:
+                items[st.get("url", "")] = info
+        return {"loading": loading, "errors": self.epg.status()["errors"], "items": items,
+                "enabled": bool(self.settings.get("epg_enabled"))}
+
+    def epg_schedule(self, epg_id: str, name: str) -> dict:
+        info = self.epg.schedule(epg_id, name)
+        if info is None:
+            raise ApiError("Für diesen Sender liegen keine Programmdaten vor.", 404)
+        return info
 
     def shutdown(self) -> None:
         self.sessions.stop_all()

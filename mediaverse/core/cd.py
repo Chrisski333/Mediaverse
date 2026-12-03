@@ -222,7 +222,7 @@ def _toc_mpv(device: str) -> CdInfo:
 
 def read_toc(drive: Drive) -> CdInfo:
     errors = []
-    if sys.platform == "darwin" and drive.mount:
+    if drive.mount and (Path(drive.mount) / ".TOC.plist").exists():
         readers = [lambda: _toc_macos(drive.mount)]
     elif sys.platform == "win32":
         readers = [lambda: _toc_windows(drive.device), lambda: _toc_mpv(drive.device)]

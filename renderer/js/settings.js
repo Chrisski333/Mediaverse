@@ -11,7 +11,7 @@ export async function openSettings(ctx) {
   const body = h(`<div>
     <div class="tabs" style="padding:0 0 8px">
       <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung</button>
-      <button class="tab" data-t="rip">CD rippen</button></div>
+      <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button></div>
     <div data-p="lib">
       <p class="hint">Diese Ordner werden nach Musik und Videos durchsucht:</p>
       <div class="folder-list"></div>
@@ -22,6 +22,14 @@ export async function openSettings(ctx) {
     <div data-p="play" hidden>
       <label class="field">Erscheinungsbild</label>
       <select data-k="theme"><option value="system">Wie System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select>
+    </div>
+    <div data-p="epg" hidden>
+      <label class="check"><input type="checkbox" data-k="epg_enabled">Programmführer (EPG) für TV- und Radiosender laden</label>
+      <p class="hint">Für Deutschland, Österreich, die Schweiz, das Vereinigte Königreich und Irland werden freie
+        XMLTV-Daten (epgshare01) verwendet. M3U-Senderlisten mit eigener EPG-Adresse (x-tvg-url) werden automatisch
+        berücksichtigt. Die Daten werden alle 12 Stunden aktualisiert.</p>
+      <label class="field">Weitere XMLTV-Quellen (eine Adresse pro Zeile, .xml oder .xml.gz)</label>
+      <textarea data-k="epg_sources" rows="4" style="width:100%" spellcheck="false"></textarea>
     </div>
     <div data-p="rip" hidden>
       <label class="field">Standardformat</label>
@@ -46,7 +54,9 @@ export async function openSettings(ctx) {
   list.addEventListener('click', (e) => { const it = e.target.closest('[data-i]'); if (it) { selected = Number(it.dataset.i); renderFolders(); } });
   for (const el of body.querySelectorAll('[data-k]')) {
     const v = s[el.dataset.k];
-    if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (Array.isArray(v)) el.value = v.join('\n');
+    else el.value = v ?? '';
   }
   body.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-t]')?.dataset.t;
@@ -73,7 +83,11 @@ export async function openSettings(ctx) {
       label: 'Übernehmen', primary: true,
       collect: (b) => {
         const values = { library_folders: folders };
-        for (const el of b.querySelectorAll('[data-k]')) values[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
+        for (const el of b.querySelectorAll('[data-k]')) {
+          if (el.type === 'checkbox') values[el.dataset.k] = el.checked;
+          else if (el.dataset.k === 'epg_sources') values.epg_sources = el.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u));
+          else values[el.dataset.k] = el.value;
+        }
         return values;
       },
     }],

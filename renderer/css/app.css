@@ -54,8 +54,9 @@ input, textarea { user-select: text; }
   width: 232px; flex: none; background: var(--sidebar); border-right: 1px solid var(--border);
   display: flex; flex-direction: column; padding: 14px 10px 10px;
 }
-#content { flex: 1; min-width: 0; position: relative; display: flex; }
-.page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#content { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; overflow: hidden; }
+/* min-height: 0 verhindert, dass lange Inhalte (z. B. CD-Titellisten) über die Player-Leiste wachsen */
+.page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 .search {
   display: flex; align-items: center; gap: 6px; background: var(--elevated);
@@ -219,6 +220,9 @@ img.cover { object-fit: cover; border-radius: 8px; display: block; }
 .np-video { flex: 1; background: #000; position: relative; display: flex; }
 .np-video video { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .np-video .video-msg { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; color: #ddd; text-align: center; padding: 20px; pointer-events: none; }
+.np-video .pip-msg { display: none; position: absolute; inset: 0; flex-direction: column; gap: 10px; align-items: center; justify-content: center; color: #bbb; }
+.np-video .pip-msg .icon { width: 56px; height: 56px; }
+.np-video.pip-active .pip-msg { display: flex; }
 .np-video .video-msg .spinner { border-color: #444; border-top-color: var(--accent); }
 .np-queue { width: 300px; flex: none; border-left: 1px solid var(--border); display: flex; flex-direction: column; }
 .np-queue header { display: flex; align-items: center; padding: 10px 12px; }
@@ -286,7 +290,8 @@ legend { color: var(--dim); padding: 0 4px; }
 .rip-progress { display: flex; gap: 10px; align-items: center; grid-column: 1 / 3; }
 .rip-progress progress { flex: 1; }
 .hint { color: var(--dim); font-size: 12px; }
-.cd-table { min-height: 220px; }
+.cd-table-host { display: flex; flex: 1 1 auto; min-height: 240px; }
+.cd-table-host .vtable { min-height: 0; padding: 0; }
 
 /* ------------------------------------------------------------------ Kontextmenü, Dialoge, Meldungen */
 .menu {
@@ -321,8 +326,25 @@ legend { color: var(--dim); padding: 0 4px; }
 }
 #toast.error { border-color: var(--accent); }
 
+.np-epg { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; margin-left: 8px; }
+.epg-hint { margin: 0; padding: 4px 24px 0; }
+.epg-list { max-height: 60vh; overflow-y: auto; }
+.epg-day { font-weight: 700; padding: 12px 0 4px; color: var(--dim); text-transform: capitalize; }
+.epg-row { display: flex; gap: 12px; padding: 6px 8px; border-radius: 6px; }
+.epg-row.past { opacity: .55; }
+.epg-row.current { background: var(--selection); }
+.epg-row.current .epg-time { color: var(--accent); font-weight: 700; }
+.epg-time { width: 46px; flex: none; font-variant-numeric: tabular-nums; }
+.epg-title { font-weight: 600; }
+.epg-desc { color: var(--dim); font-size: 12px; margin-top: 2px; }
+.dim { color: var(--dim); }
 .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--elevated); border: 1px solid var(--border); font-size: 11px; color: var(--dim); }
 .station-logo { width: 28px; height: 28px; border-radius: 6px; object-fit: contain; background: #fff; vertical-align: middle; margin-right: 8px; }
+.cover-ph.station-logo { display: inline-flex; vertical-align: middle; background: var(--elevated); }
+.cover-ph.station-logo .icon { width: 16px; height: 16px; }
 .station-ph { width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin-right: 8px; background: var(--elevated); color: var(--dim); }
 .station-ph .icon { width: 16px; height: 16px; }
 .fav { color: var(--accent); }
+.vtable .row > .c-sel { text-overflow: clip; display: flex; align-items: center; }
+textarea { background: var(--elevated); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; outline: none; font-family: ui-monospace, monospace; font-size: 12px; }
+textarea:focus { border-color: var(--accent); }

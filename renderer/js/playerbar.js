@@ -36,6 +36,7 @@ export class PlayerBar {
         <button class="icon-btn" data-a="mute" title="Stumm (M)">${icon('volume')}</button>
         <input type="range" id="volume" min="0" max="100" step="1">
         <button class="icon-btn" data-a="queue" title="Aktuelle Wiedergabe & Warteschlange">${icon('queue')}</button>
+        <button class="icon-btn" data-a="pip" title="Bild-in-Bild (P)" disabled>${icon('pip')}</button>
         <button class="icon-btn" data-a="fullscreen" title="Vollbild (F)">${icon('fullscreen')}</button>
       </div>`;
     this.seek = el.querySelector('#seek');
@@ -48,7 +49,7 @@ export class PlayerBar {
     const actions = {
       shuffle: () => p.setShuffle(!p.shuffle), prev: () => p.previous(), play: () => p.playPause(),
       next: () => p.next(), repeat: () => p.cycleRepeat(), stop: () => p.stop(), mute: () => p.toggleMute(),
-      queue: () => ctx.showPage('now'), fullscreen: () => ctx.toggleFullscreen(),
+      queue: () => ctx.showPage('now'), fullscreen: () => ctx.toggleFullscreen(), pip: () => p.togglePip(),
     };
     for (const [name, fn] of Object.entries(actions)) this.btn[name].addEventListener('click', fn);
     el.querySelector('.pb-art').addEventListener('click', () => ctx.showPage('now'));
@@ -73,6 +74,7 @@ export class PlayerBar {
     p.addEventListener('mute', (e) => { this.btn.mute.innerHTML = icon(e.detail ? 'volume_off' : 'volume'); });
     p.addEventListener('shuffle', (e) => this.btn.shuffle.classList.toggle('on', e.detail));
     p.addEventListener('repeat', (e) => this.onRepeat(e.detail));
+    p.addEventListener('pip', (e) => this.btn.pip.classList.toggle('on', e.detail));
     this.btn.shuffle.classList.toggle('on', p.shuffle);
     this.onRepeat(p.repeat);
     this.onCurrent(null);
@@ -103,6 +105,7 @@ export class PlayerBar {
     this.el.querySelector('.pb-title').title = item ? (item.title || item.display_title) : '';
     this.el.querySelector('.pb-artist').textContent = item ? [item.artist, item.album].filter(Boolean).join(' — ') : '';
     this.btn.fullscreen.disabled = false;
+    this.btn.pip.disabled = !(this.player.isVideo && document.pictureInPictureEnabled);
   }
 
   onMediaTitle(text) {

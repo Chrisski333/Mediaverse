@@ -1,3 +1,5 @@
+<img src="assets/icon.png" alt="" width="96" align="right">
+
 # Mediaverse Player
 
 Ein plattformübergreifender Media-Player für **Windows, macOS und Linux** auf Basis von
@@ -11,28 +13,39 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
 |---|---|---|
 | ![](docs/screenshots/wiedergabe.png) | ![](docs/screenshots/video.png) | ![](docs/screenshots/dvd.png) |
 
+| Audio-CD | TV mit Programmführer | Programmübersicht |
+|---|---|---|
+| ![](docs/screenshots/cd.png) | ![](docs/screenshots/tv-epg.png) | ![](docs/screenshots/programm.png) |
+
 ## Funktionen
 
 1. **Audio- und Videodateien in allen gängigen Formaten**
    MP3, AAC/M4A, FLAC, ALAC, WAV, AIFF, Ogg Vorbis/OGA, Opus, WMA, APE … sowie MP4, MKV, WebM, AVI,
    MOV, WMV, MPEG-2/TS/M2TS, FLV … und M3U/M3U8/PLS-Wiedergabelisten. Warteschlange,
    Zufallswiedergabe, Wiederholen, Tonspur- und Untertitelwahl, Kapitel, Wiedergabetempo,
-   Vollbild, Drag & Drop.
+   Vollbild, **Bild-in-Bild** (Video im kleinen, schwebenden Fenster), Drag & Drop.
 2. **DVDs und Blu-rays** – vom Laufwerk, aus einem `VIDEO_TS`/`BDMV`-Ordner oder aus einem
    ISO-Abbild, mit Titel- und Kapitelwahl.
 3. **Audio-CDs abspielen und rippen** nach **WAV, MP3, M4A (AAC), OGA (Ogg Vorbis)** und
    zusätzlich **FLAC**. Album- und Titelinformationen samt Cover kommen von
    [MusicBrainz](https://musicbrainz.org) und lassen sich bearbeiten. Qualitätsstufen
    128–320 kbit/s, frei wählbares Dateinamensschema, Tags und Cover in den Dateien, gerippte
-   Titel landen automatisch in der Mediathek.
+   Titel landen automatisch in der Mediathek. Enthält die verwendete libmpv keine CD-Unterstützung
+   (z. B. unter Windows), liest Mediaverse die Audiodaten selbst vom Laufwerk.
 4. **Mediathek** für Ordner auf dem eigenen Computer: *Titel*, *Alben*, *Interpreten*,
    *Videos* (mit Vorschaubildern), *Zuletzt hinzugefügt*, Suche, Sortierung, Wiedergabezähler,
    eigene Wiedergabelisten mit M3U-Export.
 5. **Radio und Fernsehen** über frei zugängliche Streams:
    * Radio: über 40 000 Sender aus dem freien Verzeichnis [radio-browser.info](https://www.radio-browser.info),
-     filterbar nach Land, Genre und Name, mit Anzeige des laufenden Titels.
+     filterbar nach Land, Genre und Name, mit Anzeige des laufenden Titels. Dazu Sammlungen:
+     Hochschulradios (z. B. Radio Q), Lokalradios NRW (z. B. Antenne Münster), Landes- und
+     Regionalprogramme, Irland, Vereinigtes Königreich sowie Studentenradios UK & Irland.
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
-     [iptv-org](https://github.com/iptv-org/iptv); eigene M3U-Listen und Sender-URLs möglich.
+     [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv);
+     eigene M3U-Listen und Sender-URLs möglich.
+   * **Programmführer (EPG)** im XMLTV-Format: „Jetzt läuft“ in der Senderliste, „Jetzt/Danach“
+     in der Wiedergabe und eine Programmübersicht. Standardquellen für DE, AT, CH, UK und IE
+     (epgshare01), EPG-Adressen aus M3U-Listen (`x-tvg-url`) und eigene Quellen.
    * Favoriten für Radio- und TV-Sender.
 
 Helles und dunkles Erscheinungsbild, standardmäßig wie im System eingestellt:
@@ -74,7 +87,8 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 ```
 electron/            Hauptprozess (startet Backend, Fenster, Menü, Dateidialoge) und Preload
 renderer/            Oberfläche: index.html, css/, js/ (Player, Seiten, Bausteine)
-mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, Rippen, Radio/TV, Wiedergabelisten
+mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, CD-Sektorleser, Rippen, Radio/TV, EPG
+assets/              App-Symbol (icon.svg als Quelle, icon.png für die Pakete)
 mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse und Live-Umwandlung
 packaging/           PyInstaller-Build des Backends
 tests/               pytest (Backend) und tests/e2e/smoke.js (Electron-App mit Playwright)
@@ -157,6 +171,7 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | Strg/⌘ + ↑ / ↓ | Lauter / leiser |
 | M | Stumm |
 | F, F11, Doppelklick aufs Video | Vollbild (Esc beendet) |
+| P | Bild-in-Bild ein/aus |
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
@@ -167,6 +182,9 @@ Start übergeben oder ins Fenster gezogen werden.
 
 Daten (Mediathek, Einstellungen, Cover-Cache) liegen unter `%APPDATA%\Mediaverse` (Windows),
 `~/Library/Application Support/Mediaverse` (macOS) bzw. `~/.local/share/mediaverse` (Linux).
+
+Das App-Symbol wird aus `assets/icon.svg` erzeugt (`node packaging/render_icon.js`, benötigt
+Playwright mit Chromium).
 
 ## Hinweise und Grenzen
 
@@ -179,11 +197,16 @@ Daten (Mediathek, Einstellungen, Cover-Cache) liegen unter `%APPDATA%\Mediaverse
   H.264-Kodierung. Bilder größer als Full HD werden dabei auf 1920 Pixel Breite verkleinert.
   Beim Spulen in nicht gepufferte Bereiche startet die Umwandlung an der neuen Stelle neu.
 * **Streams:** Senderlisten stammen aus Community-Verzeichnissen. Einzelne Streams können
-  zeitweise offline oder geografisch eingeschränkt sein.
+  zeitweise offline oder geografisch eingeschränkt sein. Radio-Sammlungen werden per Namenssuche
+  aufgelöst; Sender, die im Verzeichnis fehlen, erscheinen nicht.
+* **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.
+  Für Radiosender gibt es kaum EPG-Daten – angezeigt wird dort vor allem der laufende Titel.
 * **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt
   abspielbaren und umgewandelten Videos, Untertiteln, HLS- und Audio-Streams, einer
   DVD-Ordnerstruktur samt Kapitelsprung, Rippen in alle Formate, Mediathek und
-  Wiedergabelisten, auch als fertig gepackte App. Die Laufwerkserkennung für Windows und
+  Wiedergabelisten, Bild-in-Bild, EPG mit lokalen XMLTV-Daten und eine simulierte Audio-CD mit
+  30 Titeln (Anzeige, Wiedergabe, Rippen), auch als fertig gepackte App. Das direkte Lesen von
+  CD-Sektoren ist mit simulierten Daten getestet, aber nicht mit einem echten Laufwerk. Die Laufwerkserkennung für Windows und
   macOS ist implementiert, aber ohne physisches Laufwerk nicht automatisiert getestet.
 
 ## Tests

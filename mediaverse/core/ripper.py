@@ -269,6 +269,7 @@ def rip_track(
     use_paranoia: bool = True,
     progress: Callable[[float], None] | None = None,
     cancel: threading.Event | None = None,
+    direct_read: bool = False,
 ) -> Path:
     fmt = FORMATS[fmt_key]
     bitrate = "" if fmt.lossless else fmt.qualities.get(quality, fmt.qualities.get("high", ""))
@@ -278,6 +279,7 @@ def rip_track(
         tmp = Path(tmpdir)
         source: str
         options: dict = {}
+        enc_progress = progress
         if track.source_file:  # macOS: Track liegt als AIFF vor
             source = track.source_file
         elif use_paranoia and shutil.which("cdparanoia") and _extract_cdparanoia(
@@ -285,6 +287,21 @@ def rip_track(
             source = str(tmp / "track.wav")
             if progress:
                 progress(0.5)
+                enc_progress = lambda f: progress(0.5 + 0.5 * f)  # noqa: E731
+        elif direct_read:
+            # libmpv ohne cdda://: Sektoren direkt lesen (Windows/Linux)
+            from mediaverse.core import cdreader
+
+            wav = tmp / "track.wav"
+            try:
+                cdreader.extract_wav(device, track.offset - cdreader.LEAD_IN, track.length, wav,
+                                     progress=(lambda f: progress(f * 0.7)) if progress else None,
+                                     cancel=cancel)
+            except InterruptedError:
+                raise RipCancelled() from None
+            source = str(wav)
+            if progress:
+                enc_progress = lambda f: progress(0.7 + 0.3 * f)  # noqa: E731
         else:
             source = "cdda://"
             start = (track.offset - info.tracks[0].offset) / 75.0
@@ -293,7 +310,7 @@ def rip_track(
             encoded = False
             for i, codec in enumerate(fmt.codecs()):
                 try:
-                    encode_with_mpv(source, tmp_target, fmt, bitrate, options, progress, cancel,
+                    encode_with_mpv(source, tmp_target, fmt, bitrate, options, enc_progress, cancel,
                                     track.duration, codec=codec)
                     encoded = True
                     break
@@ -313,7 +330,7 @@ def rip_track(
             if not source.startswith("cdda://") and source.lower().endswith(".wav"):
                 wav = Path(source)
             else:
-                encode_with_mpv(source, wav, FORMATS["wav"], "", options, progress, cancel, track.duration)
+                encode_with_mpv(source, wav, FORMATS["wav"], "", options, enc_progress, cancel, track.duration)
             encode_with_ffmpeg(wav, tmp_target, fmt, bitrate)
     write_tags(tmp_target, fmt.key, info, track, cover)
     tmp_target.replace(target)

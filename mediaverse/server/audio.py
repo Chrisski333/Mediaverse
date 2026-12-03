@@ -34,6 +34,7 @@ class AudioEngine:
         self._end: float | None = None
         self._last_pos_sent = -1.0
         self._token = 0            # erhöht sich pro geladenem Eintrag
+        self.cdda_supported = False  # kann diese libmpv Audio-CDs (cdda://) lesen?
         mpv_mod = load_mpv()
         if mpv_mod is None:
             self.error = f"libmpv konnte nicht geladen werden ({import_error()}). {install_hint()}"
@@ -52,6 +53,11 @@ class AudioEngine:
             self.error = f"libmpv konnte nicht initialisiert werden: {exc}"
             return
         m = self.mpv
+        try:
+            m["cdrom-device"]   # existiert nur, wenn libmpv mit libcdio gebaut wurde
+            self.cdda_supported = True
+        except Exception:
+            self.cdda_supported = False
         m.observe_property("time-pos", self._on_pos)
         m.observe_property("duration", self._on_duration)
         m.observe_property("pause", lambda _n, v: self.bus.publish("audio.paused", bool(v)))
@@ -116,7 +122,11 @@ class AudioEngine:
             self._last_pos_sent = -1.0
             for key in ("cdrom-device", "dvd-device", "bluray-device"):
                 if key in options:
-                    self.mpv[key] = options.pop(key)
+                    value = options.pop(key)
+                    try:
+                        self.mpv[key] = value
+                    except Exception as exc:  # Option fehlt in diesem libmpv-Build
+                        raise RuntimeError(f"Diese libmpv-Version unterstützt „{key}“ nicht") from exc
             self.mpv.loadfile(url, "replace", **options)
             self.mpv.pause = False
             return self._token

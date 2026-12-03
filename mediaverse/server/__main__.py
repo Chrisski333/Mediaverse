@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     library = Library(data_dir() / "library.db", cover_cache_dir())
     api = Api(settings, library)
     server = Server(api, token, args.port)
+    api.base_url, api.token = f"http://127.0.0.1:{server.port}", token
 
     def shutdown(*_args) -> None:  # noqa: ANN002
         threading.Thread(target=server.shutdown, daemon=True).start()

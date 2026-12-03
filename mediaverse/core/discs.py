@@ -230,7 +230,21 @@ def _win_drives() -> list[Drive]:
 
 # --------------------------------------------------------------------------- Öffentliche API
 
+def _test_drive() -> list[Drive]:
+    """Simuliertes Laufwerk für automatische Tests (Ordner mit AIFF-Titeln und .TOC.plist)."""
+    folder = os.environ.get("MEDIAVERSE_TEST_DRIVE")
+    if not folder or not Path(folder).is_dir():
+        return []
+    kind = _classify_mount(folder) or UNKNOWN
+    if (Path(folder) / ".TOC.plist").exists():
+        kind = AUDIO_CD
+    return [Drive(folder, "Testlaufwerk", folder, kind, Path(folder).name)]
+
+
 def list_drives() -> list[Drive]:
+    test = _test_drive()
+    if test:
+        return test
     try:
         if sys.platform == "win32":
             return _win_drives()

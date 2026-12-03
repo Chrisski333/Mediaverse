@@ -169,6 +169,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'Mediaverse Player',
+    icon: path.join(ROOT, 'assets', 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
     show: false,
     webPreferences: {
@@ -233,6 +234,7 @@ app.on('open-file', (e, p) => {   // macOS: Dateien auf das Dock-Symbol ziehen
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(ROOT, 'assets', 'icon.png'));
   buildMenu();
   try {
     backend = await startBackend();

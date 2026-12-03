@@ -3,8 +3,9 @@ import * as api from '../api.js';
 import { VirtualTable, emptyState, loadingState, pageHeader, prompt, showMenu, toast } from '../components.js';
 import { icon } from '../icons.js';
 import { debounce, esc, h } from '../util.js';
+import { detailText, fetchNow, nowText, showSchedule } from '../epg.js';
 
-const RADIO_COUNTRIES = { '': 'Weltweit', DE: 'Deutschland', AT: 'Österreich', CH: 'Schweiz', GB: 'Vereinigtes Königreich',
+const RADIO_COUNTRIES = { '': 'Weltweit', DE: 'Deutschland', AT: 'Österreich', CH: 'Schweiz', GB: 'Vereinigtes Königreich', IE: 'Irland',
   US: 'USA', FR: 'Frankreich', IT: 'Italien', ES: 'Spanien', NL: 'Niederlande', PL: 'Polen', TR: 'Türkei' };
 const RADIO_TAGS = ['', 'pop', 'rock', 'news', 'jazz', 'classical', 'electronic', 'hits', '80s', '90s', 'oldies',
   'schlager', 'hip hop', 'chillout', 'talk', 'sport', 'kinder'];
@@ -15,6 +16,8 @@ class StationsPage {
     this.kind = kind;
     this.favKey = favKey;
     this.stations = [];
+    this.shown = [];
+    this.epg = {};             // Stream-URL → { now, next }
     this.tab = 'discover';
     this.loaded = false;
     this.el = h('<section class="page"></section>');
@@ -30,15 +33,46 @@ class StationsPage {
       rowHeight: 38,
       columns: [
         { key: 'name', label: 'Sender', width: '2fr', sort: (s) => s.name.toLowerCase(), render: (s) => this.nameCell(s) },
-        { key: 'country', label: 'Land', width: '70px', render: (s) => esc((s.country || '').toUpperCase()) },
-        { key: 'tags', label: 'Kategorie', width: '1.3fr', render: (s) => esc((s.tags || '').replace(/,/g, ', ').slice(0, 120)) },
+        { key: 'epg', label: 'Jetzt läuft', width: '1.6fr', nosort: true, render: (s) => this.epgCell(s) },
+        { key: 'country', label: 'Land', width: '64px', render: (s) => esc((s.country || '').toUpperCase()) },
+        { key: 'tags', label: 'Kategorie', width: '1.1fr', render: (s) => esc((s.tags || '').replace(/,/g, ', ').slice(0, 120)) },
         { key: 'codec', label: 'Format', width: '130px', render: (s) => esc(`${s.codec || ''}${s.bitrate ? ` ${s.bitrate} kbit/s` : ''}`) },
       ],
       onActivate: (rows, i) => this.play(rows[i]),
       onContext: (rows, _idx, e) => this.menu(rows[0], e),
     });
     this.status = h('<div class="page"></div>');
-    this.el.append(this.header.el, this.tabsRow, this.table.el, this.status);
+    this.epgHint = h('<p class="hint epg-hint" hidden></p>');
+    this.el.append(this.header.el, this.tabsRow, this.epgHint, this.table.el, this.status);
+    api.on('epg.updated', () => { if (!this.el.hidden) this.requestEpg(); });
+  }
+
+  epgCell(s) {
+    const info = this.epg[s.url];
+    if (!info) return '';
+    return `<span title="${esc(detailText(info))}">${esc(nowText(info))}</span>`;
+  }
+
+  // Land für die EPG-Quellen (in Unterklassen)
+  epgCountry() { return ''; }
+
+  async requestEpg() {
+    const rows = this.shown;
+    if (!rows.length || !this.ctx.state.settings.epg_enabled) { this.epgHint.hidden = true; return; }
+    const seq = (this.epgSeq = (this.epgSeq || 0) + 1);
+    try {
+      const res = await fetchNow(this.epgCountry(), rows);
+      if (seq !== this.epgSeq) return;
+      this.epg = res.items || {};
+      const errors = Object.values(res.errors || {});
+      if (res.loading?.length) {
+        this.epgHint.textContent = 'Programmführer wird geladen …';
+      } else if (errors.length && !Object.keys(this.epg).length) {
+        this.epgHint.textContent = `Programmführer nicht verfügbar (${errors[0]}).`;
+      }
+      this.epgHint.hidden = !(res.loading?.length || (errors.length && !Object.keys(this.epg).length));
+      this.table.refresh();
+    } catch (_) { this.epgHint.hidden = true; }
   }
 
   nameCell(s) {
@@ -102,10 +136,14 @@ class StationsPage {
   async load() {
     if (this.tab !== 'discover') this.setTab('discover');
     this.setStatus(loadingState('Sender werden geladen …'));
+    const seq = (this.loadSeq = (this.loadSeq || 0) + 1);   // nur die neueste Anfrage zählt
     try {
-      this.stations = await this.fetch();
+      const stations = await this.fetch();
+      if (seq !== this.loadSeq) return;
+      this.stations = stations;
       this.show();
     } catch (err) {
+      if (seq !== this.loadSeq) return;
       this.setStatus(emptyState(this.kind === 'tv' ? 'tv' : 'radio', 'Senderliste konnte nicht geladen werden',
         `Bitte prüfe die Internetverbindung. (${err.message})`, [{ label: 'Erneut versuchen', action: () => this.load() }]));
     }
@@ -124,18 +162,22 @@ class StationsPage {
       return;
     }
     this.setStatus(null);
+    this.shown = rows;
     this.table.setRows(rows);
+    this.requestEpg();
   }
 
   play(s) {
     this.ctx.player.playItems([{ url: s.url, title: s.name, artist: '', album: (s.country || '').toUpperCase(),
-      duration: null, cover: null, kind: this.kind, media_id: null, options: {}, display_title: s.name }], 0);
+      duration: null, cover: /^https?:/.test(s.logo || '') ? s.logo : null, kind: this.kind, media_id: null,
+      options: {}, display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry() }], 0);
     if (this.kind === 'radio' && s.uuid) api.post('/api/radio/click', { uuid: s.uuid }).catch(() => {});
   }
 
   menu(s, e) {
     showMenu([
       { label: 'Abspielen', action: () => this.play(s) },
+      { label: 'Programm anzeigen …', disabled: !this.epg[s.url], action: () => showSchedule(s) },
       { label: this.isFav(s) ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen', action: () => this.toggleFav(s) },
       { label: 'Stream-Adresse kopieren', action: () => navigator.clipboard.writeText(s.url) },
     ], e.clientX, e.clientY);
@@ -148,15 +190,32 @@ export class RadioPage extends StationsPage {
       subtitle: 'Über 40 000 frei empfangbare Sender aus dem Community-Verzeichnis radio-browser.info' });
     this.header.button('Eigener Sender …', 'add', { onClick: () => this.addCustom() });
     this.search = h('<input type="search" placeholder="Sender suchen …" style="width:220px">');
-    this.country = h(`<select>${Object.entries(RADIO_COUNTRIES).map(([k, v]) => `<option value="${k}" ${k === 'DE' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`);
+    this.country = h(`<select class="radio-source"><optgroup label="Länder">${Object.entries(RADIO_COUNTRIES).map(([k, v]) => `<option value="${k}" ${k === 'DE' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</optgroup>
+      <optgroup label="Sammlungen" class="collections"></optgroup></select>`);
     this.tag = h(`<select>${RADIO_TAGS.map((t) => `<option value="${t}">${t ? esc(t[0].toUpperCase() + t.slice(1)) : 'Alle Genres'}</option>`).join('')}</select>`);
     this.filters.append(this.search, this.country, this.tag);
-    this.search.addEventListener('input', debounce(() => this.load(), 450));
-    this.country.addEventListener('change', () => this.load());
+    this.search.addEventListener('input', debounce(() => (this.isCollection() ? this.show() : this.load()), 450));
+    this.country.addEventListener('change', () => { this.tag.disabled = this.isCollection(); this.load(); });
     this.tag.addEventListener('change', () => this.load());
+    api.get('/api/radio/collections').then((cols) => {
+      this.country.querySelector('.collections').innerHTML = cols
+        .map((c) => `<option value="col:${esc(c.key)}">${esc(c.label)}</option>`).join('');
+    }).catch(() => {});
+  }
+
+  isCollection() { return this.country.value.startsWith('col:'); }
+
+  filterText() { return this.isCollection() ? this.search.value.trim() : ''; }
+
+  epgCountry() {
+    const v = this.country.value;
+    if (!v.startsWith('col:')) return v;
+    const key = v.slice(4);
+    return key.startsWith('de') ? 'DE' : key.startsWith('ie') ? 'IE' : key.startsWith('uk') ? 'GB' : '';
   }
 
   fetch() {
+    if (this.isCollection()) return api.get('/api/radio/collection', { key: this.country.value.slice(4) });
     return api.get('/api/radio', { name: this.search.value.trim(), country: this.country.value, tag: this.tag.value });
   }
 }
@@ -164,7 +223,7 @@ export class RadioPage extends StationsPage {
 export class TvPage extends StationsPage {
   constructor(ctx) {
     super(ctx, { kind: 'tv', title: 'Fernsehen', favKey: 'tv_favorites',
-      subtitle: 'Frei empfangbare Live-Streams von TV-Sendern (Senderlisten von iptv-org)' });
+      subtitle: 'Frei empfangbare Live-Streams von TV-Sendern (Senderlisten von Free-TV und iptv-org)' });
     this.customUrl = null;
     this.header.button('M3U-Liste laden …', 'link', { onClick: () => this.loadM3u() });
     this.header.button('Eigener Sender …', 'add', { onClick: () => this.addCustom() });
@@ -183,6 +242,11 @@ export class TvPage extends StationsPage {
   }
 
   filterText() { return this.filter.value.trim(); }
+
+  epgCountry() {
+    const [type, code] = this.source.value.split(':');
+    return !this.customUrl && type === 'country' ? code : '';
+  }
 
   fetch() {
     if (this.customUrl) return api.get('/api/tv', { url: this.customUrl });

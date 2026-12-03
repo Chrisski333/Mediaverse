@@ -212,6 +212,55 @@ export class Player extends EventTarget {
     this.audio = new AudioEngine(this);
     this.video = new VideoEngine(this);
     this.video.setVolume(this.volume);
+    this.video.el.addEventListener('enterpictureinpicture', () => this.emit('pip', true));
+    this.video.el.addEventListener('leavepictureinpicture', () => this.emit('pip', false));
+    this.setupMediaSession();
+  }
+
+  // Steuerung über Medientasten, Systemoberfläche und das Bild-in-Bild-Fenster
+  setupMediaSession() {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    const handlers = {
+      play: () => this.paused && this.playPause(),
+      pause: () => !this.paused && this.playPause(),
+      previoustrack: () => this.previous(),
+      nexttrack: () => this.next(),
+      seekbackward: () => this.seekRelative(-10),
+      seekforward: () => this.seekRelative(10),
+      seekto: (d) => d.seekTime != null && this.seek(d.seekTime),
+    };
+    for (const [action, fn] of Object.entries(handlers)) {
+      try { ms.setActionHandler(action, fn); } catch (_) { /* Aktion nicht unterstützt */ }
+    }
+    this.addEventListener('current', (e) => {
+      const item = e.detail;
+      if (!item) { ms.metadata = null; return; }
+      const artwork = item.cover && /^https?:/.test(item.cover) ? [{ src: item.cover, sizes: '384x216' }]
+        : item.cover ? [{ src: api.mediaUrl(item.cover), sizes: '512x512' }] : [];
+      ms.metadata = new window.MediaMetadata({
+        title: item.title || item.display_title || '', artist: item.artist || '', album: item.album || '', artwork,
+      });
+    });
+    this.addEventListener('state', (e) => {
+      ms.playbackState = e.detail === 'playing' ? 'playing' : (e.detail === 'paused' ? 'paused' : 'none');
+    });
+  }
+
+  get pipActive() { return document.pictureInPictureElement === this.video.el; }
+
+  get pipAvailable() {
+    return document.pictureInPictureEnabled && this.isVideo && this.video.el.readyState >= 1;
+  }
+
+  async togglePip() {
+    try {
+      if (this.pipActive) await document.exitPictureInPicture();
+      else if (this.pipAvailable) await this.video.el.requestPictureInPicture();
+      else this.emit('error', 'Bild-in-Bild ist nur während der Videowiedergabe möglich.');
+    } catch (err) {
+      this.emit('error', `Bild-in-Bild nicht möglich: ${err.message}`);
+    }
   }
 
   emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }
@@ -299,6 +348,7 @@ export class Player extends EventTarget {
     const item = this.current;
     if (!item) return;
     const engine = VIDEO_KINDS.has(item.kind) ? this.video : this.audio;
+    if (engine !== this.video && this.pipActive) document.exitPictureInPicture().catch(() => {});
     if (this.engine && this.engine !== engine) this.engine.stop();
     this.engine = engine;
     this.position = 0;
