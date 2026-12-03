@@ -74,6 +74,8 @@ def backend(tmp_path, monkeypatch):
     api = Api(Settings(tmp_path / "home" / "s.json"), Library(tmp_path / "home" / "l.db"))
     server = Server(api, "tok")
     server.cd_reader_factory = FakeReader
+    # direktes Lesen auch auf Systemen simulieren, die es sonst nicht nutzen (macOS liest AIFF-Dateien)
+    monkeypatch.setattr(cdreader, "supported", lambda: True)
     api.base_url, api.token = f"http://127.0.0.1:{server.port}", "tok"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield api
