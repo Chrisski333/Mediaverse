@@ -48,12 +48,10 @@ def make(name, enc=None, id3=False, before=True):
         p.write_bytes(b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body)
 
 
-make("A_utf8_id3", "utf-8", True)
-make("B_cp1252_id3", "cp1252", True)
-make("C_utf8", "utf-8")
-make("D_cp1252", "cp1252")
-make("E_id3_only", None, True)
-make("F_cp1252_after_data", "cp1252", False, before=False)
+make("G_utf8_after", "utf-8", False, before=False)
+make("H_cp1252_after", "cp1252", False, before=False)
+make("I_utf8_after_with_id3", "utf-8", True, before=False)
+make("J_cp1252_after_with_id3", "cp1252", True, before=False)
 
 ps = r"""
 $sh = New-Object -ComObject Shell.Application
@@ -61,7 +59,8 @@ $f = $sh.Namespace('%s')
 $props = 'System.Title','System.Music.Artist','System.Music.AlbumTitle','System.Media.Year','System.Music.TrackNumber','System.Music.Genre','System.Comment'
 foreach ($i in $f.Items()) {
   $vals = foreach ($p in $props) { $i.ExtendedProperty($p) }
-  Write-Output ($i.Name + ' | ' + ($vals -join ' | '))
+  $codes = ($vals[0].ToCharArray() | ForEach-Object { [int]$_ }) -join ','
+  Write-Output ($i.Name + ' | ' + ($vals -join ' | ') + ' | title-codes: ' + $codes)
 }
 """ % str(out)
 r = subprocess.run(["powershell", "-NoProfile", "-Command",
