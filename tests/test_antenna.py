@@ -13,8 +13,10 @@ FAKE = Path(__file__).parent / "fixtures" / "fake_welle_cli.py"
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Testskript mit Shebang")
 def test_dab_scan_and_play_with_welle_cli(tmp_path):
+    import subprocess
+    # das Testskript mit demselben Python starten wie den Test (nicht über die Shebang-Zeile)
     rx = antenna.DabReceiver(tmp_path / "dab.json", lambda k, d="": str(FAKE) if k == "welle_cli_path" else d,
-                             wait=1.2)
+                             popen=lambda cmd, **kw: subprocess.Popen([sys.executable, *cmd], **kw), wait=1.2)
     assert rx.tool() == str(FAKE)
     rx.scan(["5A", "5C", "11D"])
     import time

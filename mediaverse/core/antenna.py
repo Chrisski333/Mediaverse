@@ -180,8 +180,14 @@ class DabReceiver:
                     return
                 except OSError:
                     time.sleep(0.3)
+            proc = self.proc
             self.stop()
-            raise RuntimeError("welle-cli antwortet nicht.")
+            err = ""
+            try:
+                err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()[-1]
+            except (OSError, ValueError, IndexError, AttributeError):
+                pass
+            raise RuntimeError("welle-cli antwortet nicht" + (f" ({err})" if err else "") + ".")
 
     def stop(self) -> None:
         with self.lock:
