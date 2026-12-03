@@ -528,9 +528,13 @@ ${base}/nurton.m3u8
     const state = await win.evaluate(() => {
       const v = document.querySelector('.np-video video');
       return v ? { src: v.src, err: v.error && v.error.message, ready: v.readyState, net: v.networkState,
-        t: v.currentTime, w: v.videoWidth, msg: document.querySelector('.video-msg .msg-text')?.textContent, toast: document.querySelector('#toast').textContent } : null;
+        t: v.currentTime, w: v.videoWidth, paused: v.paused, buf: v.buffered.length ? v.buffered.end(0) : 0, msg: document.querySelector('.video-msg .msg-text')?.textContent, toast: document.querySelector('#toast').textContent } : null;
     }).catch(() => null);
     console.error('Zustand bei Fehler:', JSON.stringify(state), errors);
+    try {
+      const logText = fs.readFileSync(path.join(home, 'mediaverse.log'), 'utf8').split('\n').slice(-25).join('\n');
+      console.error('Fehlerprotokoll (Ende):\n' + logText.replace(/token=[^&\s]+/g, 'token=…'));
+    } catch { /* kein Protokoll */ }
     if (process.env.E2E_DEBUG) {
       const info = await win.evaluate(() => window.native.backendInfo());
       const t0 = Date.now();

@@ -65,12 +65,26 @@ def test_failing_encoder_tries_the_next_one(media, monkeypatch):
         return real(spec, enc, *a)
 
     monkeypatch.setattr(video, "_run_mpv", spy)
-    # gemeldet, aber nicht nutzbar (hier: VideoToolbox gibt es nur auf dem Mac)
-    monkeypatch.setattr(video, "H264_ENCODERS", [("h264_videotoolbox", "b=2000k"), ("libx264", "preset=ultrafast")])
-    monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset({"h264_videotoolbox", "libx264"}))
+    # gemeldet, aber nicht nutzbar (ein Encoder, den es nicht gibt; je nach libmpv-Version
+    # bricht mpv ab oder schreibt still nur den Ton – beides muss zum nächsten Encoder führen)
+    monkeypatch.setattr(video, "H264_ENCODERS", [("h264_gibtesnicht", "b=2000k"), ("libx264", "preset=ultrafast")])
+    monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset({"h264_gibtesnicht", "libx264"}))
     monkeypatch.setattr(video, "ffmpeg_encoders", lambda: frozenset())
     assert run({"url": str(path / "alt.mkv")}, path) == [("audio", "aac"), ("video", "h264")]
-    assert [c[0] for c in calls] == ["h264_videotoolbox", "libx264"]
+    assert [c[0] for c in calls] == ["h264_gibtesnicht", "libx264"]
+
+
+def test_output_without_video_track_is_rejected():
+    out = bytearray()
+    gate = video._VideoGate(out.extend)
+    box = lambda kind, body=b"": (8 + len(body)).to_bytes(4, "big") + kind + body  # noqa: E731
+    head = box(b"ftyp", b"isom") + box(b"moov", box(b"trak", box(b"hdlr", b"\0" * 8 + b"soun")))
+    assert gate(head[:10]) and not out          # zurückgehalten, bis moov vollständig ist
+    assert gate(head[10:]) is False and gate.rejected and not out
+    out.clear()
+    gate = video._VideoGate(out.extend)
+    head = box(b"ftyp", b"isom") + box(b"moov", box(b"trak", box(b"hdlr", b"\0" * 8 + b"vide")))
+    assert gate(head) and gate(b"moof") and bytes(out) == head + b"moof"
 
 
 def test_remote_h264_stream_is_only_remuxed(media, monkeypatch):

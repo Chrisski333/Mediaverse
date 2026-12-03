@@ -9,6 +9,7 @@ für reines Umpacken) live in fragmentiertes MP4 (H.264/AAC) umgewandelt.
 from __future__ import annotations
 
 import hashlib
+import logging
 from functools import lru_cache
 import shutil
 import socket
@@ -24,6 +25,8 @@ from mediaverse.core.mpv_backend import STREAM_USER_AGENT, load_mpv
 from mediaverse.core.proc import NO_WINDOW
 from mediaverse.paths import data_dir
 from mediaverse.server.audio import extra_mpv_options
+
+log = logging.getLogger("mediaverse.video")
 
 DIRECT_VIDEO = {"h264", "vp8", "vp9", "av1"}
 DIRECT_AUDIO = {"aac", "mp3", "opus", "vorbis", "flac"}
@@ -326,6 +329,53 @@ def _mpv_encode_options(spec: dict, port: int, encoder: tuple[str, str] = H264_E
     return opts
 
 
+class _VideoGate:
+    """Hält den Anfang der MP4-Ausgabe zurück, bis der Kopf (``moov``) vollständig ist.
+
+    Manche libmpv-Versionen schreiben bei einem unbrauchbaren Video-Encoder still nur den Ton.
+    Fehlt die Videospur, gilt der Versuch als gescheitert und der nächste Weg wird probiert.
+    """
+
+    LIMIT = 4_000_000
+
+    def __init__(self, write: Callable[[bytes], None]) -> None:
+        self._write = write
+        self._buf = bytearray()
+        self.open = False
+        self.rejected = False
+
+    def _moov(self) -> bytes | None:
+        pos, buf = 0, self._buf
+        while pos + 8 <= len(buf):
+            size = int.from_bytes(buf[pos:pos + 4], "big")
+            kind = bytes(buf[pos + 4:pos + 8])
+            if size == 1 and pos + 16 <= len(buf):
+                size = int.from_bytes(buf[pos + 8:pos + 16], "big")
+            if size < 8:
+                return b""                      # kein MP4-Aufbau: nicht prüfbar
+            if kind == b"moov":
+                return bytes(buf[pos:pos + size]) if pos + size <= len(buf) else None
+            pos += size
+        return None
+
+    def __call__(self, chunk: bytes) -> bool:
+        """Gibt Daten weiter; ``False``, wenn die Ausgabe keine Videospur enthält."""
+        if self.open:
+            self._write(chunk)
+            return True
+        self._buf += chunk
+        moov = self._moov()
+        if moov is None and len(self._buf) < self.LIMIT:
+            return True
+        if moov and b"vide" not in moov:
+            self.rejected = True
+            return False
+        self.open = True
+        self._write(bytes(self._buf))
+        self._buf.clear()
+        return True
+
+
 def _run_ffmpeg(cmd: list[str], write: Callable[[bytes], None], sessions: TranscodeSessions,
                 session_id: str, stop_event: threading.Event) -> tuple[int, str]:
     """Führt ffmpeg aus; liefert (geschriebene Bytes, Fehlermeldung)."""
@@ -341,18 +391,23 @@ def _run_ffmpeg(cmd: list[str], write: Callable[[bytes], None], sessions: Transc
         kill()
 
     sessions.register(session_id, cancel)
+    gate = _VideoGate(write)
     written = 0
     try:
         while not stop_event.is_set():
             chunk = proc.stdout.read(65536)
-            if not chunk:
+            if not chunk or not gate(chunk):
                 break
-            write(chunk)
             written += len(chunk)
     finally:
         kill()
         sessions.unregister(session_id)
     err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
+    if gate.rejected:
+        return 0, "Ausgabe ohne Bild"
+    if written and not gate.open:
+        gate.open = True
+        write(bytes(gate._buf))     # kurzer Stream: Rest ungeprüft weitergeben
     return written, (err[-1] if err else "")
 
 
@@ -393,6 +448,7 @@ def _run_mpv(spec: dict, encoder: tuple[str, str], write: Callable[[bytes], None
         ended.set()
 
     sessions.register(session_id, cancel)
+    gate = _VideoGate(write)
     try:
         player.play(spec["url"])
         deadline = time.monotonic() + 60
@@ -414,9 +470,8 @@ def _run_mpv(spec: dict, encoder: tuple[str, str], write: Callable[[bytes], None
                     if getattr(player, "core_shutdown", False):
                         break
                     continue
-                if not chunk:
+                if not chunk or not gate(chunk):
                     break
-                write(chunk)
                 written += len(chunk)
     finally:
         for sock in (conn, server):
@@ -427,6 +482,10 @@ def _run_mpv(spec: dict, encoder: tuple[str, str], write: Callable[[bytes], None
                 pass
         terminate()
         sessions.unregister(session_id)
+    if gate.rejected:
+        return 0, f"{encoder[0]} lieferte kein Bild"
+    if written and not gate.open:
+        write(bytes(gate._buf))
     return written, (log[-1] if log else "")
 
 
@@ -461,7 +520,9 @@ def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: Trans
         raise RuntimeError("Umwandlung nicht möglich: Weder libmpv noch ffmpeg enthalten einen H.264-Encoder.")
     for name, run in attempts:
         stop_event = threading.Event()
+        log.info("Umwandlung: %s (Videocodec %s)", name, spec.get("video_codec") or "?")
         written, error = run(stop_event)
+        log.info("Umwandlung: %s beendet, %d Bytes%s", name, written, f", {error}" if error else "")
         if written > 0:
             return            # geliefert (bis zum Ende oder bis der Client getrennt hat)
         if stop_event.is_set():
