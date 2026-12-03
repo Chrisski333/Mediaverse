@@ -48,10 +48,22 @@ def make(name, enc=None, id3=False, before=True):
         p.write_bytes(b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body)
 
 
-make("G_utf8_after", "utf-8", False, before=False)
-make("H_cp1252_after", "cp1252", False, before=False)
-make("I_utf8_after_with_id3", "utf-8", True, before=False)
-make("J_cp1252_after_with_id3", "cp1252", True, before=False)
+make("J_cp1252_id3_then_info", "cp1252", True, before=False)
+
+
+def move_id3_last(name):
+    p = out / f"{name}.wav"
+    raw = p.read_bytes(); pos = 12; chunks = []
+    while pos + 8 <= len(raw):
+        cid, size = raw[pos:pos + 4], struct.unpack("<I", raw[pos + 4:pos + 8])[0]
+        chunks.append((cid, raw[pos:pos + 8 + size + size % 2])); pos += 8 + size + size % 2
+    body = b"".join(c for cid, c in chunks if cid != b"id3 ") + b"".join(c for cid, c in chunks if cid == b"id3 ")
+    p.write_bytes(b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body)
+    print(name, [cid for cid, _ in chunks if True])
+
+
+make("K_cp1252_info_then_id3", "cp1252", True, before=False)
+move_id3_last("K_cp1252_info_then_id3")
 
 ps = r"""
 $sh = New-Object -ComObject Shell.Application
