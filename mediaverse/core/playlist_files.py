@@ -44,6 +44,13 @@ def parse_m3u(text: str, base: Path | None = None) -> list[PlaylistEntry]:
                 duration = None
             pending = PlaylistEntry(url="", title=title.strip(), duration=duration, attrs=attrs)
             continue
+        if line.startswith("#EXTVLCOPT:"):
+            # z. B. #EXTVLCOPT:http-user-agent=… bzw. http-referrer=… (für manche Sender nötig)
+            key, _, value = line[len("#EXTVLCOPT:"):].partition("=")
+            if pending is None:
+                pending = PlaylistEntry(url="")
+            pending.attrs[f"vlc:{key.strip().lower()}"] = value.strip()
+            continue
         if line.startswith("#"):
             continue
         url = line

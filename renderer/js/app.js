@@ -9,7 +9,7 @@ import { DiscPage } from './pages/disc.js';
 import { AlbumsPage, ArtistsPage, PlaylistPage, SongsPage, VideosPage } from './pages/library.js';
 import { NowPlayingPage } from './pages/nowplaying.js';
 import { RadioPage, TvPage } from './pages/streams.js';
-import { $, debounce, esc, h } from './util.js';
+import { $, debounce, esc, formatDuration, h } from './util.js';
 
 const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
 
@@ -70,6 +70,7 @@ class App {
     this.bindNative();
     this.bindDragDrop();
     this.bindScanEvents();
+    this.bindRecordings();
     if (!this.state.audio.available) {
       modal({ title: 'libmpv fehlt', body: `<p>${esc(this.state.audio.error || '')}</p>`, buttons: [{ label: 'OK', primary: true }] });
     }
@@ -94,6 +95,8 @@ class App {
       deletePlaylist: (id) => this.deletePlaylist(id),
       onDrivesChanged: (drives) => this.onDrivesChanged(drives),
       applyTheme: () => this.applyTheme(),
+      toggleRecording: () => this.toggleRecording(),
+      recordingFor: (url) => this.recordingFor(url),
     };
   }
 
@@ -222,6 +225,77 @@ class App {
       toast(`Mediathek aktualisiert – ${d.count} Mediendateien gefunden.`);
     });
     if (this.state.scanning) { box.hidden = false; text.textContent = 'Mediathek wird aktualisiert …'; }
+  }
+
+  // ------------------------------------------------------------ Mitschnitte
+  bindRecordings() {
+    this.recordings = new Map();          // Job-ID → { job, sourceUrl }
+    const update = (job) => {
+      const entry = this.recordings.get(job.id) || { sourceUrl: job.url };
+      entry.job = job;
+      this.recordings.set(job.id, entry);
+      this.renderRecordings();
+    };
+    api.on('record.started', update);
+    api.on('record.progress', update);
+    api.on('record.stopped', (job) => {
+      this.recordings.delete(job.id);
+      this.renderRecordings();
+      if (job.status === 'stopped') {
+        toast(`Mitschnitt gespeichert: ${job.path.split(/[\\/]/).pop()}`, false,
+          { label: 'Im Ordner anzeigen', run: () => window.native.showItemInFolder(job.path) });
+        this.refreshLibrary();
+      } else {
+        toast(`Mitschnitt fehlgeschlagen: ${job.error || 'unbekannter Fehler'}`, true);
+      }
+    });
+    $('#recordings').addEventListener('click', (e) => {
+      const id = e.target.closest('[data-stop]')?.dataset.stop;
+      if (id) api.post('/api/record/stop', { id }).catch((err) => toast(err.message, true));
+    });
+    api.get('/api/record').then((jobs) => jobs.filter((j) => j.status === 'recording').forEach(update)).catch(() => {});
+  }
+
+  recordingFor(url) {
+    if (!this.recordings) return null;
+    for (const { job, sourceUrl } of this.recordings.values()) {
+      if (sourceUrl === url && job.status === 'recording') return job;
+    }
+    return null;
+  }
+
+  renderRecordings() {
+    const box = $('#recordings');
+    const jobs = [...this.recordings.values()].map((e) => e.job).filter((j) => j.status === 'recording');
+    box.hidden = !jobs.length;
+    box.innerHTML = jobs.map((j) => `<div class="rec-row" title="${esc(j.path)}"><span class="rec-dot"></span>
+      <span class="rec-name">${esc(j.title)}</span><span class="rec-time">${formatDuration(j.seconds)}</span>
+      <button class="btn" data-stop="${esc(j.id)}">Stopp</button></div>`).join('');
+    this.bar.updateRecord();
+  }
+
+  async toggleRecording() {
+    const item = this.player.current;
+    if (!item || !['radio', 'tv', 'stream'].includes(item.kind)) {
+      toast('Mitschnitte sind bei Radio- und TV-Sendern möglich.', true);
+      return;
+    }
+    const running = this.recordingFor(item.url);
+    try {
+      if (running) {
+        await api.post('/api/record/stop', { id: running.id });
+      } else {
+        const job = await api.post('/api/record/start', {
+          url: item.url, title: item.title || item.display_title, kind: item.kind === 'tv' ? 'tv' : 'radio',
+          options: item.options || {},
+        });
+        this.recordings.set(job.id, { job, sourceUrl: item.url });
+        this.renderRecordings();
+        toast(`Mitschnitt von „${job.title}“ gestartet.`);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
   }
 
   // ------------------------------------------------------------ Wiedergabelisten
@@ -355,7 +429,7 @@ class App {
       if (e.target.closest('input, select, textarea') || document.querySelector('.modal-back')) return;
       const p = this.player;
       const key = e.key;
-      if (key === ' ') { e.preventDefault(); p.playPause(); } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) { p.seekRelative(10); } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) { p.seekRelative(-10); } else if (key === 'm' || key === 'M') { p.toggleMute(); } else if (key === 'f' || key === 'F') { this.toggleFullscreen(); } else if (key === 'p' || key === 'P') { p.togglePip(); } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) { this.toggleFullscreen(false); } else return;
+      if (key === ' ') { e.preventDefault(); p.playPause(); } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) { p.seekRelative(10); } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) { p.seekRelative(-10); } else if (key === 'm' || key === 'M') { p.toggleMute(); } else if (key === 'f' || key === 'F') { this.toggleFullscreen(); } else if (key === 'p' || key === 'P') { p.togglePip(); } else if (key === 'r' || key === 'R') { this.toggleRecording(); } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) { this.toggleFullscreen(false); } else return;
       this.armIdle();
     });
   }

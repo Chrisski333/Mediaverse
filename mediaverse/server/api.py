@@ -19,10 +19,11 @@ from mediaverse.core.formats import PLAYLIST_EXTENSIONS, is_stream_url, media_ki
 from mediaverse.core.library import Library, Track, read_metadata
 from mediaverse.core.media import MediaItem
 from mediaverse.core.playlist_files import load_playlist_file
-from mediaverse.core.ripper import FORMATS, QUALITY_LABELS, RipCancelled, build_target, rip_track
+from mediaverse.core.ripper import FORMATS, QUALITY_LABELS, RipCancelled, build_target, rip_track, unique_target
 from mediaverse.paths import cover_cache_dir, data_dir
 from mediaverse.server.audio import AudioEngine
 from mediaverse.server.events import EventBus
+from mediaverse.server.recorder import Recorder
 from mediaverse.server.video import TranscodeSessions, probe, thumbnail
 from mediaverse.settings import DEFAULTS, Settings
 
@@ -75,6 +76,7 @@ class Api:
         self._scanning = False
         self._rip_cancel: threading.Event | None = None
         self.epg = EpgStore(data_dir() / "epg")
+        self.recorder = Recorder(self.bus, settings, library)
         self.epg_playlist_urls: list[str] = []   # EPG-Adressen aus geladenen M3U-Listen
         self.base_url = ""          # wird nach dem Start des HTTP-Servers gesetzt
         self.token = ""
@@ -316,13 +318,15 @@ class Api:
         cancel = threading.Event()
         self._rip_cancel = cancel
         bus = self.bus
+        used_targets: set[Path] = set()
 
         def work() -> None:
             written: list[str] = []
             error = None
             try:
                 for i, track in enumerate(tracks):
-                    target = build_target(folder_path, template, info, track, FORMATS[fmt].ext)
+                    target = unique_target(build_target(folder_path, template, info, track, FORMATS[fmt].ext),
+                                           used_targets)
                     bus.publish("rip.progress", {"index": i, "total": len(tracks), "fraction": 0,
                                                  "title": track.title, "number": track.number})
                     try:
@@ -401,6 +405,8 @@ class Api:
                 self.epg_playlist_urls = list(dict.fromkeys(self.epg_playlist_urls + epg_urls))
             elif category:
                 result = streams.fetch_tv_category(category)
+            elif country == "srg":
+                result = streams.fetch_srg_livestreams()
             else:
                 code = country or self.settings.get("tv_country") or "de"
                 self.settings.set("tv_country", code)
@@ -414,7 +420,7 @@ class Api:
     def epg_sources(self, country: str = "") -> list[str]:
         if not self.settings.get("epg_enabled"):
             return []
-        code = {"gb": "uk"}.get(country.lower(), country.lower())
+        code = {"gb": "uk", "srg": "ch"}.get(country.lower(), country.lower())
         return list(dict.fromkeys(epg.DEFAULT_SOURCES.get(code, []) + list(self.settings.get("epg_sources") or [])
                                   + self.epg_playlist_urls))
 
@@ -429,6 +435,33 @@ class Api:
         return {"loading": loading, "errors": self.epg.status()["errors"], "items": items,
                 "enabled": bool(self.settings.get("epg_enabled"))}
 
+    def record_start(self, url: str, title: str, kind: str, options: dict | None) -> dict:
+        if url.startswith("srg:"):
+            url = self.resolve_stream(url)["url"]
+        if not url.startswith(("http://", "https://", "rtmp://", "rtsp://", "udp://", "rtp://", "mms://", "srt://")):
+            raise ApiError("Mitschnitte sind nur für Radio- und TV-Streams möglich.")
+        try:
+            return self.recorder.start(url, title, kind, options)
+        except Exception as exc:
+            raise ApiError(f"Mitschnitt konnte nicht gestartet werden: {exc}", 500) from exc
+
+    def record_stop(self, job_id: str) -> dict:
+        try:
+            return self.recorder.stop(job_id)
+        except KeyError as exc:
+            raise ApiError("Unbekannter Mitschnitt", 404) from exc
+
+    def resolve_stream(self, url: str) -> dict:
+        """Wandelt besondere Sender-Adressen (z. B. srg:urn:…) in abspielbare Adressen um."""
+        if url.startswith("srg:"):
+            try:
+                return {"url": streams.resolve_srg(url[4:])}
+            except PermissionError as exc:
+                raise ApiError(str(exc), 451) from exc
+            except Exception as exc:
+                raise ApiError(f"SRG-Stream nicht verfügbar: {exc}", 502) from exc
+        return {"url": url}
+
     def epg_schedule(self, epg_id: str, name: str) -> dict:
         info = self.epg.schedule(epg_id, name)
         if info is None:
@@ -436,6 +469,7 @@ class Api:
         return info
 
     def shutdown(self) -> None:
+        self.recorder.stop_all()
         self.sessions.stop_all()
         self.rip_cancel()
         self.audio.shutdown()

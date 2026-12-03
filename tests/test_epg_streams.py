@@ -124,3 +124,41 @@ def test_free_tv_markers_and_youtube_entries():
     stations = streams.stations_from_m3u(text)
     assert [(s.name, s.tags) for s in stations] == [
         ("ZDF", "Germany, Geoblocking"), ("Sender", "Germany, nicht rund um die Uhr")]
+
+
+def test_srg_livestreams_and_resolve():
+    import json
+
+    import pytest
+
+    lists = {
+        "srf": {"mediaList": [{"title": "SRF 1", "urn": "urn:srf:video:1"}, {"title": "SRF zwei", "urn": "urn:srf:video:2"}]},
+        "rts": {"mediaList": [{"title": "RTS 2", "urn": "urn:rts:video:2", "imageUrl": "https://img/rts2"}]},
+        "rsi": {"mediaList": []},
+    }
+    comps = {
+        "urn:srf:video:2": {"chapterUrn": "urn:srf:video:2", "chapterList": [{"urn": "urn:srf:video:2", "resourceList": [
+            {"protocol": "DASH", "url": "https://x/manifest.mpd", "drmList": [{"type": "WIDEVINE"}]},
+            {"protocol": "HLS", "quality": "SD", "url": "https://srf/sd.m3u8"},
+            {"protocol": "HLS", "quality": "HD", "url": "https://srf/hd.m3u8?x=1", "tokenType": "AKAMAI"}]}]},
+        "urn:rts:video:2": {"chapterList": [{"urn": "urn:rts:video:2", "blockReason": "GEOBLOCK", "resourceList": []}]},
+        "urn:srf:video:1": {"chapterList": [{"urn": "urn:srf:video:1", "resourceList": [
+            {"protocol": "HLS", "url": "https://srf/drm.m3u8", "drmList": [{"type": "FAIRPLAY"}]}]}]},
+    }
+
+    def fake_get(url):
+        if "mediaList" in url:
+            return json.dumps(lists[url.split("/2.0/")[1].split("/")[0]]).encode()
+        if "akahd/token" in url:
+            return json.dumps({"token": {"authparams": "hdnts=abc"}}).encode()
+        urn = url.split("byUrn/")[1].removesuffix(".json")
+        return json.dumps(comps[urn]).encode()
+
+    stations = streams.fetch_srg_livestreams(get=fake_get)
+    assert [(s.name, s.url) for s in stations] == [
+        ("SRF 1", "srg:urn:srf:video:1"), ("SRF zwei", "srg:urn:srf:video:2"), ("RTS 2", "srg:urn:rts:video:2")]
+    assert streams.resolve_srg("urn:srf:video:2", get=fake_get) == "https://srf/hd.m3u8?x=1&hdnts=abc"
+    with pytest.raises(PermissionError, match="nur in der Schweiz"):
+        streams.resolve_srg("urn:rts:video:2", get=fake_get)
+    with pytest.raises(PermissionError, match="Kopierschutz"):
+        streams.resolve_srg("urn:srf:video:1", get=fake_get)

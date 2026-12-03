@@ -170,7 +170,11 @@ class StationsPage {
   play(s) {
     this.ctx.player.playItems([{ url: s.url, title: s.name, artist: '', album: (s.country || '').toUpperCase(),
       duration: null, cover: /^https?:/.test(s.logo || '') ? s.logo : null, kind: this.kind, media_id: null,
-      options: {}, display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry() }], 0);
+      options: {
+        ...(s.user_agent ? { 'user-agent': s.user_agent } : {}),
+        ...(s.referrer ? { referrer: s.referrer } : {}),
+      },
+      display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry() }], 0);
     if (this.kind === 'radio' && s.uuid) api.post('/api/radio/click', { uuid: s.uuid }).catch(() => {});
   }
 
@@ -232,6 +236,7 @@ export class TvPage extends StationsPage {
     this.filter = h('<input type="search" placeholder="Sender filtern …" style="width:200px">');
     this.source = h(`<select>
       ${Object.entries(st.tv_countries).map(([k, v]) => `<option value="country:${k}" ${k === country ? 'selected' : ''}>Land: ${esc(v)}</option>`).join('')}
+      <option value="country:srg" ${country === 'srg' ? 'selected' : ''}>Schweiz – SRG SSR (SRF, RTS, RSI; nur in der Schweiz)</option>
       ${Object.entries(st.tv_categories).map(([k, v]) => `<option value="category:${k}">Kategorie: ${esc(v)}</option>`).join('')}
     </select>`);
     this.filters.append(this.filter, this.source);

@@ -39,7 +39,7 @@ def main() -> int:
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--console",
            "--name", "mediaverse-backend", "--distpath", str(ROOT / "dist-backend"),
            "--workpath", str(ROOT / "build" / "pyinstaller"), "--specpath", str(ROOT / "build"),
-           "--collect-submodules", "mediaverse", "--paths", str(ROOT), "--hidden-import", "mpv", "--exclude-module", "tkinter"]
+           "--collect-submodules", "mediaverse", "--collect-submodules", "mutagen", "--paths", str(ROOT), "--hidden-import", "mpv", "--exclude-module", "tkinter"]
     lib = args.libmpv or find_libmpv()
     if lib and sys.platform in ("win32", "darwin"):
         cmd += ["--add-binary", f"{lib}{sep}."]

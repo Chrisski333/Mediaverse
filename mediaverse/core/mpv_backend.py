@@ -10,6 +10,11 @@ import os
 import sys
 from pathlib import Path
 
+# Kennung für Netzwerk-Streams: viele Sender-CDNs weisen unbekannte Programme ab,
+# daher dieselbe Kennung wie ein aktueller Chromium-Browser.
+STREAM_USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                     "Chrome/130.0.0.0 Safari/537.36")
+
 _mpv_module = None
 _import_error: str | None = None
 

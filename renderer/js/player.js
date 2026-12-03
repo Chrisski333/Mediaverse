@@ -61,14 +61,22 @@ class VideoEngine {
     v.addEventListener('waiting', () => active() && this.player.emit('buffering', true));
     v.addEventListener('ended', () => active() && this.player.onEnded());
     v.addEventListener('error', () => active() && this.onVideoError());
-    api.on('video.error', (d) => active() && this.mode === 'transcode' && this.player.onError(d.message));
+    api.on('video.error', (d) => active() && this.mode === 'transcode' && this.fallback(d.message));
   }
 
   status(text) { this.player.emit('video-status', text); }
 
   position() { return this.offset + (this.el.currentTime || 0); }
 
-  isHls(url) { return /^https?:/.test(url) && /\.m3u8(\?|$)|\/hls\//i.test(url); }
+  isHls(url) { return /^https?:/.test(url) && /\.m3u8?(\?|$)|\/hls\//i.test(url); }
+
+  static hlsSupported() { return !!(window.Hls && window.Hls.isSupported()); }
+
+  // Streams, die eigene Anfrage-Header brauchen, kann nur das Backend (libmpv) abrufen
+  static needsHeaders(item) {
+    const o = item.options || {};
+    return !!(o['user-agent'] || o.referrer || o['http-header-fields']);
+  }
 
   async load(item, start = 0) {
     const id = ++this.loadId;
@@ -76,23 +84,66 @@ class VideoEngine {
     this.info = null;
     this.aid = null;
     this.sid = null;
+    this.tried = new Set();      // bereits versuchte Wege: hls, direct, transcode
+    this.lastError = '';
+    this.failed = false;
     this.status('Wird geöffnet …');
-    if (this.isHls(item.url) && window.Hls && window.Hls.isSupported()) {
-      this.playHls(item.url);
+    this.url = item.url;
+    if (item.url.startsWith('srg:')) {
+      // SRG-Livestreams (SRF, RTS, RSI): aktuelle Adresse mit Zugangs-Token abrufen
+      const res = await api.get('/api/tv/resolve', { url: item.url });
+      if (id !== this.loadId) return;
+      this.url = res.url;
+    }
+    const remote = /^https?:/.test(this.url);
+    if (remote && !VideoEngine.needsHeaders(item) && this.isHls(this.url) && VideoEngine.hlsSupported()) {
+      this.tried.add('hls');
+      this.playHls(this.url);
       return;
     }
     try {
-      this.info = await api.post('/api/video/probe', { url: item.url, options: item.options || {} });
+      this.info = await api.post('/api/video/probe', { url: this.url, options: item.options || {} });
     } catch (err) {
       if (id !== this.loadId) return;
-      if (/^https?:/.test(item.url)) { this.playDirect(item.url, start); return; }
+      if (remote) { this.fallback(err.message); return; }   // z. B. CDN weist ab → andere Wege probieren
       throw err;
     }
     if (id !== this.loadId) return;
     this.player.onInfo(this.info);
     if (this.info.duration) this.player.onDuration(this.info.duration);
-    if (this.info.direct) this.playDirect(/^https?:/.test(item.url) ? item.url : api.mediaUrl(item.url), start);
-    else await this.transcode(start);
+    if (this.info.direct) {
+      this.tried.add('direct');
+      this.playDirect(remote ? this.url : api.mediaUrl(this.url), start);
+    } else {
+      this.tried.add('transcode');
+      await this.transcode(start);
+    }
+  }
+
+  // Nächsten Wiedergabeweg versuchen: hls.js → direkt → Umwandlung im Backend
+  fallback(reason) {
+    const item = this.player.current;
+    if (!item || this.failed) return;
+    if (reason) this.lastError = reason;
+    const remote = /^https?:/.test(this.url);
+    const ways = [];
+    if (remote && !VideoEngine.needsHeaders(item)) {
+      if (VideoEngine.hlsSupported()) ways.push('hls');
+      ways.push('direct');
+    }
+    ways.push('transcode');
+    const next = ways.find((w) => !this.tried.has(w));
+    const pos = this.info?.duration ? this.position() : 0;     // Live-Streams beginnen neu
+    if (this.hls) { this.hls.destroy(); this.hls = null; }
+    if (!next) {
+      this.failed = true;
+      this.player.onError(`Video konnte nicht abgespielt werden (${this.lastError || 'unbekannter Fehler'}).`);
+      return;
+    }
+    this.tried.add(next);
+    if (next === 'hls') this.playHls(this.url);
+    else if (next === 'direct') this.playDirect(remote ? this.url : api.mediaUrl(this.url), pos);
+    else this.transcode(pos).catch((e) => this.fallback(e.message));
   }
 
   playDirect(src, start = 0) {
@@ -109,10 +160,14 @@ class VideoEngine {
     const hls = new window.Hls({ enableWorker: true, lowLatencyMode: false });
     this.hls = hls;
     hls.on(window.Hls.Events.ERROR, (_e, data) => {
-      if (data.fatal && this.hls === hls) {
-        // Fallback: Stream über das Backend umwandeln (z. B. bei nicht unterstützten Codecs)
-        this.detach();
-        this.transcode(0).catch((err) => this.player.onError(err.message));
+      // z. B. nicht unterstützte Codecs oder kein HLS → andere Wege probieren
+      if (data.fatal && this.hls === hls) this.fallback(`HLS: ${data.details}`);
+    });
+    hls.on(window.Hls.Events.BUFFER_CODECS, (_e, data) => {
+      // hls.js überspringt Videoformate, die es nicht kennt (z. B. MPEG-2), und spielt dann nur den Ton.
+      // Bei TV-Sendern und Videos stattdessen über das Backend umwandeln.
+      if (this.hls === hls && !data.video && ['tv', 'video'].includes(this.player.current?.kind)) {
+        this.fallback('HLS: Videoformat wird vom Browser nicht unterstützt');
       }
     });
     hls.loadSource(url);
@@ -125,7 +180,7 @@ class VideoEngine {
     if (!item) return;
     this.status('Video wird vorbereitet …');
     const res = await api.post('/api/video/session', {
-      url: item.url, options: item.options || {}, start: start || 0, aid: this.aid, sid: this.sid,
+      url: this.url || item.url, options: item.options || {}, start: start || 0, aid: this.aid, sid: this.sid,
       kind: item.kind, video_codec: this.info?.video_codec || null,
     });
     if (this.hls) { this.hls.destroy(); this.hls = null; }
@@ -137,13 +192,9 @@ class VideoEngine {
 
   onVideoError() {
     const err = this.el.error;
-    if (!err) return;
-    if (this.mode === 'direct' && this.player.current && !/^https?:/.test(this.player.current.url)) {
-      // Chromium kann die Datei doch nicht abspielen → umwandeln
-      this.transcode(this.position()).catch((e) => this.player.onError(e.message));
-      return;
-    }
-    this.player.onError(`Video konnte nicht abgespielt werden (${err.message || err.code}).`);
+    if (!err || !this.el.getAttribute('src')) return;
+    if (this.mode === 'hls' && this.hls) return;   // hls.js meldet seine Fehler selbst
+    this.fallback(err.message || `Fehler ${err.code}`);
   }
 
   detach() {
@@ -250,13 +301,15 @@ export class Player extends EventTarget {
   get pipActive() { return document.pictureInPictureElement === this.video.el; }
 
   get pipAvailable() {
-    return document.pictureInPictureEnabled && this.isVideo && this.video.el.readyState >= 1;
+    return document.pictureInPictureEnabled && this.isVideo && this.video.el.readyState >= 1
+      && this.video.el.videoWidth > 0;
   }
 
   async togglePip() {
     try {
       if (this.pipActive) await document.exitPictureInPicture();
       else if (this.pipAvailable) await this.video.el.requestPictureInPicture();
+      else if (this.isVideo) this.emit('error', 'Bild-in-Bild ist möglich, sobald das Bild erscheint.');
       else this.emit('error', 'Bild-in-Bild ist nur während der Videowiedergabe möglich.');
     } catch (err) {
       this.emit('error', `Bild-in-Bild nicht möglich: ${err.message}`);

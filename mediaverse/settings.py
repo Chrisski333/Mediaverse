@@ -7,7 +7,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from mediaverse.paths import data_dir, default_music_dir
+from mediaverse.paths import data_dir, default_music_dir, default_video_dir
+
+# Frühere Standardvorlagen; wer sie nie geändert hat, bekommt den neuen Standard.
+OLD_RIP_TEMPLATES = {"{albumartist}/{album}/{track:02d} {title}"}
 
 DEFAULTS: dict[str, Any] = {
     "library_folders": [],
@@ -19,7 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "rip_format": "mp3",
     "rip_quality": "high",
     "rip_folder": str(default_music_dir()),
-    "rip_template": "{albumartist}/{album}/{track:02d} {title}",
+    "rip_template": "{albumartist}/{album}/{title}",   # Dateiname = Titel
     "rip_eject_when_done": False,
     "rip_add_to_library": True,
     "musicbrainz_lookup": True,
@@ -27,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     "tv_favorites": [],
     "tv_country": "de",
     "epg_enabled": True,
+    "record_folder": str(default_video_dir() / "Mediaverse Mitschnitte"),
     "epg_sources": [],
     "custom_playlists_m3u": [],
     "dvd_device": "",
@@ -48,6 +52,12 @@ class Settings:
                 self._data = {}
         except (OSError, ValueError):
             self._data = {}
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Passt Werte früherer Versionen an (unverändert übernommene alte Standards)."""
+        if self._data.get("rip_template") in OLD_RIP_TEMPLATES:
+            del self._data["rip_template"]   # → neuer Standard: Dateiname = Titel
 
     def save(self) -> None:
         with self._lock:

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from mediaverse.core.cd import CdInfo, CdTrack, _build_info, musicbrainz_disc_id
 from mediaverse.core.formats import format_duration, is_stream_url, media_kind
 from mediaverse.core.playlist_files import parse_m3u, parse_pls
@@ -62,6 +64,58 @@ def test_parse_pls():
 def test_rip_target_path_is_sanitized(tmp_path):
     info = CdInfo(1, 1, 1000, [CdTrack(3, 150, 850, title='Wer? Wie: Was/Warum')], album="Album*",
                   artist="AC/DC")
-    target = build_target(tmp_path, "{albumartist}/{album}/{track:02d} {title}", info, info.tracks[0], "mp3")
-    assert target == tmp_path / "AC_DC" / "Album_" / "03 Wer_ Wie_ Was_Warum.mp3"
-    assert sanitize("CON") == "_CON"
+    target = build_target(tmp_path, "{albumartist}/{album}/{title}", info, info.tracks[0], "mp3")
+    assert target == tmp_path / "AC DC" / "Album" / "Wer Wie Was Warum.mp3"
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("AC/DC", "AC DC"),                    # zwischen zwei Zeichen → Leerzeichen
+    ("Wer? Wie", "Wer Wie"),               # vor einem Leerzeichen → ersatzlos entfernt
+    ("Rock :Roll", "Rock Roll"),           # nach einem Leerzeichen → ersatzlos entfernt
+    ("?Anfang", "Anfang"),                 # am Anfang → entfernt
+    ("Ende?", "Ende"),                     # am Ende → entfernt
+    ('"Zitat"', "Zitat"),
+    ("a/?b", "a b"),                       # mehrere hintereinander → nur ein Leerzeichen
+    ("a / b", "a b"),                      # keine doppelten Leerzeichen
+    ("Was?! Nein", "Was ! Nein"),           # zwischen zwei Zeichen (nicht neben Leerzeichen) → Leerzeichen
+    ("Titel  mit   Lücken", "Titel mit Lücken"),
+    ("Vol. 2", "Vol. 2"),
+    ("Ende.", "Ende"),                     # Windows: kein Punkt am Dateiende
+    ("CON", "CON (Titel)"),                # reservierter Gerätename unter Windows
+    ("???", "Unbekannt"),
+])
+def test_sanitize_rules(raw, expected):
+    assert sanitize(raw) == expected
+
+
+def test_default_template_is_title_and_keeps_dots(tmp_path):
+    from mediaverse.core.ripper import DEFAULT_TEMPLATE, unique_target
+
+    info = CdInfo(1, 2, 1000, [CdTrack(1, 150, 400, "Intro"), CdTrack(2, 550, 450, "Vol. 2")], "Album", "Band")
+    t2 = build_target(tmp_path, DEFAULT_TEMPLATE, info, info.tracks[1], "flac")
+    assert t2 == tmp_path / "Band" / "Album" / "Vol. 2.flac"
+    used = set()
+    a = unique_target(build_target(tmp_path, DEFAULT_TEMPLATE, info, info.tracks[0], "mp3"), used)
+    b = unique_target(build_target(tmp_path, DEFAULT_TEMPLATE, info, info.tracks[0], "mp3"), used)
+    assert (a.name, b.name) == ("Intro.mp3", "Intro (2).mp3")
+
+
+def test_old_default_template_is_migrated(tmp_path):
+    import json
+
+    from mediaverse.settings import Settings
+
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"rip_template": "{albumartist}/{album}/{track:02d} {title}"}))
+    assert Settings(path).get("rip_template") == "{albumartist}/{album}/{title}"
+    path.write_text(json.dumps({"rip_template": "{album}/{track:02d} - {title}"}))
+    assert Settings(path).get("rip_template") == "{album}/{track:02d} - {title}"   # eigene Vorlage bleibt
+
+
+def test_m3u_vlc_options_for_stations():
+    from mediaverse.core.streams import stations_from_m3u
+
+    text = ('#EXTM3U\n#EXTINF:-1 tvg-id="X.de",Sender X\n#EXTVLCOPT:http-user-agent=Mozilla/5.0 Test\n'
+            '#EXTVLCOPT:http-referrer=https://sender.example/\nhttps://cdn.example/live\n')
+    st = stations_from_m3u(text)[0]
+    assert (st.name, st.user_agent, st.referrer) == ("Sender X", "Mozilla/5.0 Test", "https://sender.example/")

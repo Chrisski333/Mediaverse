@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from mediaverse.core.mpv_backend import load_mpv
+from mediaverse.core.mpv_backend import STREAM_USER_AGENT, load_mpv
 from mediaverse.core.proc import NO_WINDOW
 from mediaverse.paths import data_dir
 from mediaverse.server.audio import extra_mpv_options
@@ -42,7 +42,7 @@ def probe(url: str, options: dict | None = None, timeout: float = 25.0) -> dict:
     if mpv_mod is None:
         raise RuntimeError("libmpv nicht verfügbar")
     opts = {"vo": "null", "ao": "null", "pause": "yes", "ytdl": "no", "idle": "yes",
-            "user_agent": "Mediaverse Player"}
+            "user_agent": STREAM_USER_AGENT}
     for key, value in (options or {}).items():
         opts[key.replace("-", "_")] = str(value)
     loaded = threading.Event()
@@ -169,6 +169,8 @@ def _ffmpeg_remux_cmd(spec: dict) -> list[str] | None:
     url = spec["url"]
     if not exe or spec.get("sid") not in (None, "no") or spec.get("video_codec") != "h264":
         return None
+    if any(k in (spec.get("options") or {}) for k in ("user-agent", "user_agent", "referrer")):
+        return None   # besondere Anfrage-Header → libmpv
     if url.startswith(("dvd://", "bd://", "cdda://")):
         return None
     cmd = [exe, "-nostdin", "-loglevel", "error"]
@@ -199,7 +201,7 @@ def _mpv_encode_options(spec: dict, port: int) -> dict:
         "ytdl": "no",
         "idle": "once",        # nach dem Titel beendet sich mpv und schließt die Ausgabe sauber ab
         "vf": "lavfi=[scale=w='min(iw,1920)':h=-2:flags=bicubic,format=yuv420p]",
-        "user_agent": "Mediaverse Player",
+        "user_agent": STREAM_USER_AGENT,
         "sub_auto": "fuzzy",
     }
     for key, value in (spec.get("options") or {}).items():

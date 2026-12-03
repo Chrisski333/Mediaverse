@@ -45,6 +45,10 @@ function makeMedia(dir) {
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '50', '-c:a', 'aac', '-shortest',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'live.m3u8')]);
   ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=600:duration=60', '-ac', '2', '-b:a', '128k', path.join(hls, 'radio.mp3')]);
+  // HLS mit MPEG-2-Video und MP2-Ton (wie bei manchen TV-Sendern) – kann Chromium nicht dekodieren
+  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=30',
+    '-c:v', 'mpeg2video', '-b:v', '3M', '-g', '25', '-c:a', 'mp2', '-shortest',
+    '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'mpeg2.m3u8')]);
   // Video-DVD (VIDEO_TS) mit 3 Kapiteln, falls dvdauthor installiert ist
   try {
     const dvd = path.join(dir, '..', 'dvd');
@@ -80,7 +84,26 @@ function serve(dir) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t', '.mp3': 'audio/mpeg',
     '.m3u': 'audio/x-mpegurl', '.xml': 'application/xml' };
   const server = http.createServer((req, res) => {
-    const file = path.join(dir, path.basename(decodeURIComponent(req.url.split('?')[0])));
+    let name = path.basename(decodeURIComponent(req.url.split('?')[0]));
+    // Wie strenge Sender-CDNs: Adresse ohne .m3u8-Endung, nur Browser-Anfragen (Sec-Fetch-*) erlaubt
+    if (name === 'sender-live' || req.url.includes('/cdn/')) {
+      if (!req.headers['sec-fetch-mode']) { res.writeHead(403); res.end(); return; }
+      if (name === 'sender-live') name = 'live.m3u8';
+    }
+    const file = path.join(dir, name);
+    if (name === 'radio.mp3' && fs.existsSync(file)) {
+      // wie ein Live-Radiosender: Daten in Echtzeit (~128 kbit/s) ausliefern
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+      const data = fs.readFileSync(file);
+      let pos = 0;
+      const timer = setInterval(() => {
+        if (pos >= data.length || res.destroyed) { clearInterval(timer); res.end(); return; }
+        res.write(data.subarray(pos, pos + 3200));
+        pos += 3200;
+      }, 200);
+      req.on('close', () => clearInterval(timer));
+      return;
+    }
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Access-Control-Allow-Origin': '*' });
     fs.createReadStream(file).pipe(res);
@@ -100,10 +123,12 @@ async function main() {
   const media = makeMedia(path.join(tmp, 'media'));
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
     library_folders: [media], theme: process.env.E2E_THEME || 'dark', musicbrainz_lookup: false,
+    record_folder: path.join(tmp, 'mitschnitte'),
   }));
 
   const cdDir = makeCd(path.join(tmp, 'cd'));
   const ripDir = path.join(tmp, 'rips');
+  const recDir = path.join(tmp, 'mitschnitte');
   const app = await electron.launch({
     // E2E_EXECUTABLE: fertig gebaute App testen (z. B. dist/linux-unpacked/mediaverse-player)
     executablePath: process.env.E2E_EXECUTABLE || require(path.join(ROOT, 'node_modules', 'electron')),
@@ -122,6 +147,16 @@ async function main() {
   await win.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
   const shot = async (name) => { if (shotsDir) await win.screenshot({ path: path.join(shotsDir, `${name}.png`) }); };
   const nav = (page) => win.click(`#nav [data-page="${page}"]`);
+  const pipOn = () => win.evaluate(() => document.pictureInPictureElement === document.querySelector('.np-video video'));
+  const enterPip = async (what) => {
+    await win.click('#playerbar [data-a="pip"]');
+    await win.waitForFunction(() => !!document.pictureInPictureElement, null, { timeout: 10000 });
+    check(true, `Bild-in-Bild: ${what}`);
+  };
+  const leavePip = async () => {
+    if (await pipOn()) await win.click('#playerbar [data-a="pip"]');
+    await win.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 10000 });
+  };
 
   try {
     console.log('Mediathek');
@@ -164,11 +199,15 @@ async function main() {
       return v && v.videoWidth > 0 && v.currentTime > 1.5;
     }, null, { timeout: 60000 });
     check(true, 'umgewandeltes Video läuft');
+    await enterPip('umgewandeltes Video (MKV)');
     await win.click('.np-toolbar [data-m="subs"]');
     await win.click('.menu .mi:nth-child(2)');
     await win.waitForTimeout(3500);
     const subPos = await win.evaluate(() => Number(document.querySelector('#seek').value));
     check(subPos > 1, `Untertitel eingeschaltet, Position erhalten (${subPos.toFixed(1)} s)`);
+    await win.waitForFunction(() => document.querySelector('.np-video video').currentTime > 0.5, null, { timeout: 30000 });
+    check(await pipOn(), 'Bild-in-Bild bleibt beim Wechsel der Umwandlung (Untertitel) offen');
+    await leavePip();
     await shot('07-video-umwandlung');
 
     console.log('Video – Direktwiedergabe (MP4, H.264)');
@@ -209,10 +248,35 @@ async function main() {
       return v && v.src.startsWith('blob:') && v.videoWidth > 0 && v.currentTime > 1;
     }, null, { timeout: 30000 });
     check(true, 'HLS-Stream läuft über hls.js');
+    await openUrl(`${base}/mpeg2.m3u8`);
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return v && v.src.includes('/video/stream/') && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    check(true, 'HLS mit MPEG-2 (für Chromium ungeeignet) läuft über die Umwandlung');
+    await enterPip('HLS-Stream über die Umwandlung');
+    await leavePip();
     await openUrl(`${base}/radio.mp3`);
-    await win.waitForFunction(() => document.querySelector('.pb-title').textContent.includes('radio.mp3')
-      && Number(document.querySelector('#seek').value) > 1.5, null, { timeout: 30000 });
+    await win.waitForFunction(() => {
+      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
+      return document.querySelector('.pb-title').textContent.includes('radio.mp3') && m * 60 + sec >= 2;
+    }, null, { timeout: 30000 });
     check(true, 'Audio-Stream (Radio) läuft über das Backend');
+
+    console.log('Mitschnitt');
+    await win.click('#playerbar [data-a="record"]');
+    await win.waitForSelector('#recordings .rec-row', { timeout: 15000 });
+    await win.waitForFunction(() => /0:0[3-9]/.test(document.querySelector('#recordings .rec-time')?.textContent || ''),
+      null, { timeout: 20000 });
+    check(await win.evaluate(() => document.querySelector('#playerbar [data-a="record"]').classList.contains('recording')),
+      'Mitschnitt läuft (Seitenleiste und Aufnahmeknopf)');
+    await shot('10b-mitschnitt');
+    await win.click('#recordings [data-stop]');
+    await win.waitForFunction(() => /Mitschnitt gespeichert/.test(document.querySelector('#toast').textContent), null, { timeout: 20000 });
+    const recFiles = fs.readdirSync(recDir).filter((f) => f.endsWith('.mp3'));
+    const recDur = recFiles.length ? Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
+      '-of', 'csv=p=0', path.join(recDir, recFiles[0])]).toString().trim()) : 0;
+    check(recFiles.length === 1 && recDur > 2, `Mitschnitt gespeichert (${recFiles[0]}, ${recDur.toFixed(1)} s)`);
     await win.click('#playerbar [data-a="stop"]');
 
     console.log('TV mit Programmführer (M3U mit x-tvg-url, XMLTV)');
@@ -229,6 +293,8 @@ async function main() {
 ${base}/live.m3u8
 #EXTINF:-1 group-title="Test",Ohne Programm
 ${base}/live.m3u8?2
+#EXTINF:-1 group-title="Test",CDN-Sender
+${base}/cdn/sender-live
 `);
     await nav('tv');
     await win.click('#content > .page:not([hidden]) .page-header .btn:has-text("M3U-Liste laden")');
@@ -248,6 +314,32 @@ ${base}/live.m3u8?2
     check(progs.join('|') === 'Nachrichten am Abend|Der große Film', 'Programm-Dialog listet die Sendungen');
     await shot('11c-tv-programm');
     await win.keyboard.press('Escape');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("CDN-Sender") .c-name').catch(async () => {
+      await nav('tv');
+      await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("CDN-Sender") .c-name');
+    });
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return v && v.videoWidth > 0 && v.currentTime > 1 && document.querySelector('.pb-title').textContent === 'CDN-Sender';
+    }, null, { timeout: 60000 });
+    check(true, 'TV-Sender ohne .m3u8-Endung hinter einem CDN, das fremde Programme abweist');
+
+    console.log('Bild-in-Bild beim Fernsehen');
+    await win.click('#playerbar [data-a="pip"]');
+    await win.waitForFunction(() => !!document.pictureInPictureElement, null, { timeout: 10000 });
+    check(true, 'TV-Sender im Bild-in-Bild-Fenster');
+    // Senderwechsel aus der Senderliste, während das Bild-in-Bild-Fenster offen ist
+    await nav('tv');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Test Eins") .c-name');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'Test Eins HD' && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    await win.waitForTimeout(1000);
+    check(await win.evaluate(() => !!document.pictureInPictureElement), 'Bild-in-Bild bleibt beim Senderwechsel offen');
+    // Spulen in der Umwandlung (neue Quelle) bei offenem Bild-in-Bild-Fenster
+    await win.click('#playerbar [data-a="pip"]');
+    await win.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 10000 });
     await win.click('#playerbar [data-a="stop"]');
     server.close();
 
@@ -260,6 +352,7 @@ ${base}/live.m3u8?2
         return v && v.videoWidth > 0 && v.currentTime > 1;
       }, null, { timeout: 60000 });
       check(true, 'DVD wird abgespielt');
+      await enterPip('DVD');
       await win.waitForSelector('.np-toolbar [data-m="chapters"]:not([hidden])');
       await win.click('.np-toolbar [data-m="chapters"]');
       await win.locator('.menu .mi').nth(1).click();
@@ -269,6 +362,8 @@ ${base}/live.m3u8?2
         return t >= 11.5 && t < 18 && v.currentTime > 1 && !v.paused;   // läuft ab Kapitel 2 weiter
       }, null, { timeout: 30000 });
       check(true, 'Kapitelsprung auf der DVD');
+      check(await pipOn(), 'Bild-in-Bild bleibt beim Kapitelsprung offen');
+      await leavePip();
       await shot('08b-dvd');
       await win.click('#playerbar [data-a="stop"]');
     } else {

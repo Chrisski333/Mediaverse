@@ -10,7 +10,7 @@ import os
 import threading
 from typing import Any
 
-from mediaverse.core.mpv_backend import import_error, install_hint, load_mpv
+from mediaverse.core.mpv_backend import STREAM_USER_AGENT, import_error, install_hint, load_mpv
 from mediaverse.server.events import EventBus
 
 
@@ -44,7 +44,7 @@ class AudioEngine:
             "input_default_bindings": "no", "ytdl": "no", "cache": "auto",
             "volume": int(settings.get("volume")), "volume_max": 130,
             "stream_lavf_o": "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
-            "user_agent": "Mediaverse Player", "gapless_audio": "weak",
+            "user_agent": STREAM_USER_AGENT, "gapless_audio": "weak",
         }
         opts.update(extra_mpv_options())
         try:

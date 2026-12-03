@@ -319,13 +319,21 @@ export function confirmDialog(title, text, okLabel = 'OK') {
 // ------------------------------------------------------------------ Meldungen
 
 let toastTimer = null;
-export function toast(text, isError = false) {
+// action: optionaler Knopf in der Meldung, z. B. { label: 'Im Ordner anzeigen', run: () => … }
+export function toast(text, isError = false, action = null) {
   const el = document.getElementById('toast');
   el.textContent = text;
+  if (action) {
+    const btn = document.createElement('button');
+    btn.className = 'btn link toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => { el.hidden = true; action.run(); });
+    el.append(' ', btn);
+  }
   el.classList.toggle('error', isError);
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 7000 : 3500);
+  toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 7000 : (action ? 8000 : 3500));
 }
 
 export function emptyState(iconName, title, text, buttons = []) {

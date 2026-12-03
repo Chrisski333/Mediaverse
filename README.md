@@ -29,8 +29,10 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
 3. **Audio-CDs abspielen und rippen** nach **WAV, MP3, M4A (AAC), OGA (Ogg Vorbis)** und
    zusätzlich **FLAC**. Album- und Titelinformationen samt Cover kommen von
    [MusicBrainz](https://musicbrainz.org) und lassen sich bearbeiten. Qualitätsstufen
-   128–320 kbit/s, frei wählbares Dateinamensschema, Tags und Cover in den Dateien, gerippte
-   Titel landen automatisch in der Mediathek. Enthält die verwendete libmpv keine CD-Unterstützung
+   128–320 kbit/s, Tags und Cover in den Dateien (ID3v2.3 bzw. RIFF-INFO, damit auch der
+   Windows-Explorer sie anzeigt), gerippte Titel landen automatisch in der Mediathek. Dateien heißen
+   standardmäßig wie der Titel (`Interpret/Album/Titel.mp3`); die Vorlage ist änderbar, unzulässige
+   Zeichen werden automatisch entfernt bzw. durch Leerzeichen ersetzt. Enthält die verwendete libmpv keine CD-Unterstützung
    (z. B. unter Windows), liest Mediaverse die Audiodaten selbst vom Laufwerk.
 4. **Mediathek** für Ordner auf dem eigenen Computer: *Titel*, *Alben*, *Interpreten*,
    *Videos* (mit Vorschaubildern), *Zuletzt hinzugefügt*, Suche, Sortierung, Wiedergabezähler,
@@ -41,8 +43,11 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      Hochschulradios (z. B. Radio Q), Lokalradios NRW (z. B. Antenne Münster), Landes- und
      Regionalprogramme, Irland, Vereinigtes Königreich sowie Studentenradios UK & Irland.
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
-     [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv);
-     eigene M3U-Listen und Sender-URLs möglich.
+     [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv),
+     dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz); eigene M3U-Listen
+     und Sender-URLs möglich.
+   * **Mitschnitte** von Radio- und TV-Sendern ohne Qualitätsverlust (Taste R), auch mehrere
+     gleichzeitig und unabhängig von der Wiedergabe.
    * **Programmführer (EPG)** im XMLTV-Format: „Jetzt läuft“ in der Senderliste, „Jetzt/Danach“
      in der Wiedergabe und eine Programmübersicht. Standardquellen für DE, AT, CH, UK und IE
      (epgshare01), EPG-Adressen aus M3U-Listen (`x-tvg-url`) und eigene Quellen.
@@ -172,6 +177,7 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | M | Stumm |
 | F, F11, Doppelklick aufs Video | Vollbild (Esc beendet) |
 | P | Bild-in-Bild ein/aus |
+| R | Mitschnitt des aktuellen Senders starten/beenden |
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
@@ -199,6 +205,8 @@ Playwright mit Chromium).
 * **Streams:** Senderlisten stammen aus Community-Verzeichnissen. Einzelne Streams können
   zeitweise offline oder geografisch eingeschränkt sein. Radio-Sammlungen werden per Namenssuche
   aufgelöst; Sender, die im Verzeichnis fehlen, erscheinen nicht.
+* **Sat.1** und andere private Sender bieten keine frei zugänglichen Livestreams an (nur über
+  Joyn mit Anmeldung und Kopierschutz). Mitschnitte sind nur für den privaten Gebrauch gestattet.
 * **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.
   Für Radiosender gibt es kaum EPG-Daten – angezeigt wird dort vor allem der laufende Titel.
 * **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt

@@ -37,6 +37,7 @@ export class PlayerBar {
         <input type="range" id="volume" min="0" max="100" step="1">
         <button class="icon-btn" data-a="queue" title="Aktuelle Wiedergabe & Warteschlange">${icon('queue')}</button>
         <button class="icon-btn" data-a="pip" title="Bild-in-Bild (P)" disabled>${icon('pip')}</button>
+        <button class="icon-btn rec-btn" data-a="record" title="Mitschnitt starten (R)" disabled>${icon('record')}</button>
         <button class="icon-btn" data-a="fullscreen" title="Vollbild (F)">${icon('fullscreen')}</button>
       </div>`;
     this.seek = el.querySelector('#seek');
@@ -49,7 +50,7 @@ export class PlayerBar {
     const actions = {
       shuffle: () => p.setShuffle(!p.shuffle), prev: () => p.previous(), play: () => p.playPause(),
       next: () => p.next(), repeat: () => p.cycleRepeat(), stop: () => p.stop(), mute: () => p.toggleMute(),
-      queue: () => ctx.showPage('now'), fullscreen: () => ctx.toggleFullscreen(), pip: () => p.togglePip(),
+      queue: () => ctx.showPage('now'), fullscreen: () => ctx.toggleFullscreen(), pip: () => p.togglePip(), record: () => ctx.toggleRecording(),
     };
     for (const [name, fn] of Object.entries(actions)) this.btn[name].addEventListener('click', fn);
     el.querySelector('.pb-art').addEventListener('click', () => ctx.showPage('now'));
@@ -106,6 +107,7 @@ export class PlayerBar {
     this.el.querySelector('.pb-artist').textContent = item ? [item.artist, item.album].filter(Boolean).join(' — ') : '';
     this.btn.fullscreen.disabled = false;
     this.btn.pip.disabled = !(this.player.isVideo && document.pictureInPictureEnabled);
+    this.updateRecord();
   }
 
   onMediaTitle(text) {
@@ -119,6 +121,16 @@ export class PlayerBar {
     this.btn.repeat.classList.toggle('on', mode !== 'off');
     this.btn.repeat.innerHTML = icon(mode === 'one' ? 'repeat_one' : 'repeat');
     this.btn.repeat.title = { off: 'Wiederholen: aus', all: 'Alle wiederholen', one: 'Titel wiederholen' }[mode];
+  }
+
+  // Aufnahmeknopf: nur bei Radio-/TV-Sendern; rot, solange der aktuelle Sender aufgenommen wird
+  updateRecord() {
+    const item = this.player.current;
+    const canRecord = !!item && ['radio', 'tv', 'stream'].includes(item.kind);
+    const job = item ? this.ctx.recordingFor(item.url) : null;
+    this.btn.record.disabled = !canRecord;
+    this.btn.record.classList.toggle('recording', !!job);
+    this.btn.record.title = job ? 'Mitschnitt beenden (R)' : 'Mitschnitt starten (R)';
   }
 
   setFullscreenIcon(on) { this.btn.fullscreen.innerHTML = icon(on ? 'fullscreen_exit' : 'fullscreen'); }

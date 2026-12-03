@@ -99,6 +99,11 @@ def build_routes(api: Api) -> list[Route]:
         ("POST", r"/api/epg/now", lambda q, b: api.epg_now(b.get("country", ""), b.get("stations", []))),
         ("GET", r"/api/epg/schedule", lambda q, b: api.epg_schedule(_q(q, "epg_id"), _q(q, "name"))),
         ("POST", r"/api/radio/click", lambda q, b: api.radio_click(b.get("uuid", ""))),
+        ("GET", r"/api/record", lambda q, b: api.recorder.list()),
+        ("POST", r"/api/record/start", lambda q, b: api.record_start(b["url"], b.get("title", ""), b.get("kind", "radio"),
+                                                                     b.get("options"))),
+        ("POST", r"/api/record/stop", lambda q, b: api.record_stop(b["id"])),
+        ("GET", r"/api/tv/resolve", lambda q, b: api.resolve_stream(_q(q, "url"))),
         ("GET", r"/api/tv", lambda q, b: api.tv(_q(q, "country"), _q(q, "category"), _q(q, "url"))),
     ]
     return [(m, re.compile(p + "$"), f) for m, p, f in r]

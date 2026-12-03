@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -57,15 +58,46 @@ FORMATS: dict[str, RipFormat] = {
 QUALITY_LABELS = {"low": "Niedrig (128 kbit/s)", "medium": "Mittel (192 kbit/s)",
                   "high": "Hoch (256 kbit/s)", "best": "Beste (320 kbit/s)"}
 
+# In Dateinamen unzulässig (Windows ist am strengsten): < > : " / \ | ? * und Steuerzeichen
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+DEFAULT_TEMPLATE = "{albumartist}/{album}/{title}"
 
 
 def sanitize(component: str, fallback: str = "Unbekannt") -> str:
-    text = _INVALID.sub("_", component or "").strip().rstrip(". ")
-    if text.upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
-                        *(f"LPT{i}" for i in range(1, 10))}:
-        text = "_" + text
-    return text[:120] or fallback
+    """Macht aus einem Titel einen gültigen Datei- bzw. Ordnernamen.
+
+    Unzulässige Zeichen werden durch ein Leerzeichen ersetzt – außer sie stehen am Anfang
+    oder Ende oder neben einem Leerzeichen: dann werden sie ersatzlos entfernt. Doppelte
+    Leerzeichen werden zu einem zusammengefasst.
+    """
+    text = component or ""
+    out: list[str] = []
+    for i, ch in enumerate(text):
+        if not _INVALID.match(ch):
+            out.append(ch)
+            continue
+        at_start_or_after_space = not out or out[-1] == " "
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        at_end_or_before_space = nxt == "" or nxt == " "
+        if not (at_start_or_after_space or at_end_or_before_space):
+            out.append(" ")
+    result = re.sub(" {2,}", " ", "".join(out)).strip()
+    result = result.rstrip(". ").strip()          # Windows: kein Punkt/Leerzeichen am Ende
+    if result.split(".")[0].upper() in _RESERVED:  # Windows: reservierte Gerätenamen
+        result = f"{result} (Titel)"
+    return result[:150].strip() or fallback
+
+
+def unique_target(path: Path, used: set[Path]) -> Path:
+    """Gleiche Titel auf einer CD überschreiben sich nicht: „Titel (2).mp3“."""
+    candidate, n = path, 2
+    while candidate in used:
+        candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
+        n += 1
+    used.add(candidate)
+    return candidate
 
 
 def build_target(folder: Path, template: str, info: CdInfo, track: CdTrack, ext: str) -> Path:
@@ -79,85 +111,133 @@ def build_target(folder: Path, template: str, info: CdInfo, track: CdTrack, ext:
         "genre": sanitize(info.genre, ""),
     }
     try:
-        rel = template.format(**values)
+        rel = (template or DEFAULT_TEMPLATE).format(**values)
     except (KeyError, ValueError, IndexError):
-        rel = "{albumartist}/{album}/{track:02d} {title}".format(**values)
-    parts = [p for p in re.split(r"[/\\]", rel) if p.strip()]
-    return folder.joinpath(*parts).with_suffix("." + ext) if parts else folder / f"{track.number:02d}.{ext}"
+        rel = DEFAULT_TEMPLATE.format(**values)
+    # Ordner trennen; jeder Teil wird erneut bereinigt (Vorlagen können eigenen Text enthalten)
+    parts = [sanitize(p, "") for p in re.split(r"[/\\]", rel)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return folder / f"{sanitize(track.title, f'Titel {track.number}')}.{ext}"
+    # with_suffix() würde bei Titeln mit Punkt („Vol. 2“) den Namensrest abschneiden
+    return folder.joinpath(*parts[:-1], f"{parts[-1]}.{ext}")
 
 
 # --------------------------------------------------------------------------- Tags
 
+def _riff_info_chunk(fields: dict[str, str]) -> bytes:
+    """RIFF-LIST/INFO-Block – diese Angaben zeigt z. B. der Windows-Explorer bei WAV-Dateien."""
+    body = b"INFO"
+    for key, value in fields.items():
+        if not value:
+            continue
+        data = value.encode("utf-8") + b"\0"
+        body += key.encode("ascii") + struct.pack("<I", len(data)) + data + (b"\0" if len(data) % 2 else b"")
+    return b"LIST" + struct.pack("<I", len(body)) + body
+
+
+def write_wav_info(path: Path, fields: dict[str, str]) -> None:
+    """Fügt einen LIST/INFO-Block vor dem Audiodaten-Block ein (vorhandener wird ersetzt)."""
+    raw = path.read_bytes()
+    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        return
+    chunks, pos = [], 12
+    while pos + 8 <= len(raw):
+        cid, size = raw[pos:pos + 4], struct.unpack("<I", raw[pos + 4:pos + 8])[0]
+        end = min(len(raw), pos + 8 + size + (size % 2))
+        if not (cid == b"LIST" and raw[pos + 8:pos + 12] == b"INFO"):
+            chunks.append((cid, raw[pos:end]))
+        pos = end
+    out = b""
+    for cid, chunk in chunks:
+        if cid == b"data":
+            out += _riff_info_chunk(fields)
+        out += chunk
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(out) + 4) + b"WAVE" + out)
+
+
 def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes | None) -> None:
+    """Schreibt Titel, Interpret, Album, Jahr, Genre, Tracknummer, Cover usw. in die Datei."""
     total = len(info.tracks)
     artist = track.artist or info.artist
     year = str(info.year) if info.year else ""
-    try:
-        if fmt in ("mp3", "wav"):
-            from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK
-            if fmt == "mp3":
-                from mutagen.mp3 import MP3
-                audio = MP3(str(path))
+    comment = "Gerippt mit Mediaverse Player"
+    if fmt in ("mp3", "wav"):
+        from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TXXX
+        if fmt == "mp3":
+            from mutagen.mp3 import MP3
+            audio = MP3(str(path))
+        else:
+            from mutagen.wave import WAVE
+            audio = WAVE(str(path))
+        if audio.tags is None:
+            audio.add_tags()
+        tags: ID3 = audio.tags
+        tags.add(TIT2(encoding=1, text=track.title))
+        tags.add(TPE1(encoding=1, text=artist))
+        tags.add(TPE2(encoding=1, text=info.artist))
+        tags.add(TALB(encoding=1, text=info.album))
+        tags.add(TRCK(encoding=1, text=f"{track.number}/{total}"))
+        tags.add(TPOS(encoding=1, text="1/1"))
+        tags.add(COMM(encoding=1, lang="deu", desc="", text=comment))
+        if year:
+            tags.add(TDRC(encoding=1, text=year))
+        if info.genre:
+            tags.add(TCON(encoding=1, text=info.genre))
+        if info.mb_release_id:
+            tags.add(TXXX(encoding=1, desc="MusicBrainz Album Id", text=info.mb_release_id))
+        if cover:
+            tags.add(APIC(encoding=1, mime="image/jpeg", type=3, desc="Cover", data=cover))
+        # ID3v2.3 mit UTF-16: wird auch vom Windows-Explorer und älteren Playern gelesen
+        audio.save(v2_version=3)
+        if fmt == "wav":
+            write_wav_info(path, {"INAM": track.title, "IART": artist, "IPRD": info.album,
+                                  "ITRK": str(track.number), "ICRD": year, "IGNR": info.genre,
+                                  "ICMT": comment})
+    elif fmt == "m4a":
+        from mutagen.mp4 import MP4, MP4Cover
+        audio = MP4(str(path))
+        audio["\xa9nam"] = track.title
+        audio["\xa9ART"] = artist
+        audio["aART"] = info.artist
+        audio["\xa9alb"] = info.album
+        audio["trkn"] = [(track.number, total)]
+        audio["disk"] = [(1, 1)]
+        audio["\xa9cmt"] = comment
+        if year:
+            audio["\xa9day"] = year
+        if info.genre:
+            audio["\xa9gen"] = info.genre
+        if cover:
+            audio["covr"] = [MP4Cover(cover, imageformat=MP4Cover.FORMAT_JPEG)]
+        audio.save()
+    elif fmt in ("oga", "flac"):
+        from mutagen.flac import FLAC, Picture
+        from mutagen.oggvorbis import OggVorbis
+        audio = OggVorbis(str(path)) if fmt == "oga" else FLAC(str(path))
+        audio["title"] = track.title
+        audio["artist"] = artist
+        audio["albumartist"] = info.artist
+        audio["album"] = info.album
+        audio["tracknumber"] = str(track.number)
+        audio["tracktotal"] = str(total)
+        audio["discnumber"] = "1"
+        audio["comment"] = comment
+        if year:
+            audio["date"] = year
+        if info.genre:
+            audio["genre"] = info.genre
+        if info.mb_release_id:
+            audio["musicbrainz_albumid"] = info.mb_release_id
+        if cover:
+            pic = Picture()
+            pic.type, pic.mime, pic.desc, pic.data = 3, "image/jpeg", "Cover", cover
+            if fmt == "flac":
+                audio.clear_pictures()
+                audio.add_picture(pic)
             else:
-                from mutagen.wave import WAVE
-                audio = WAVE(str(path))
-            if audio.tags is None:
-                audio.add_tags()
-            tags: ID3 = audio.tags
-            tags.add(TIT2(encoding=3, text=track.title))
-            tags.add(TPE1(encoding=3, text=artist))
-            tags.add(TPE2(encoding=3, text=info.artist))
-            tags.add(TALB(encoding=3, text=info.album))
-            tags.add(TRCK(encoding=3, text=f"{track.number}/{total}"))
-            if year:
-                tags.add(TDRC(encoding=3, text=year))
-            if info.genre:
-                tags.add(TCON(encoding=3, text=info.genre))
-            if cover:
-                tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=cover))
-            audio.save()
-        elif fmt == "m4a":
-            from mutagen.mp4 import MP4, MP4Cover
-            audio = MP4(str(path))
-            audio["\xa9nam"] = track.title
-            audio["\xa9ART"] = artist
-            audio["aART"] = info.artist
-            audio["\xa9alb"] = info.album
-            audio["trkn"] = [(track.number, total)]
-            if year:
-                audio["\xa9day"] = year
-            if info.genre:
-                audio["\xa9gen"] = info.genre
-            if cover:
-                audio["covr"] = [MP4Cover(cover, imageformat=MP4Cover.FORMAT_JPEG)]
-            audio.save()
-        elif fmt in ("oga", "flac"):
-            from mutagen.flac import FLAC, Picture
-            from mutagen.oggvorbis import OggVorbis
-            audio = OggVorbis(str(path)) if fmt == "oga" else FLAC(str(path))
-            audio["title"] = track.title
-            audio["artist"] = artist
-            audio["albumartist"] = info.artist
-            audio["album"] = info.album
-            audio["tracknumber"] = str(track.number)
-            audio["tracktotal"] = str(total)
-            if year:
-                audio["date"] = year
-            if info.genre:
-                audio["genre"] = info.genre
-            if info.mb_release_id:
-                audio["musicbrainz_albumid"] = info.mb_release_id
-            if cover:
-                pic = Picture()
-                pic.type, pic.mime, pic.desc, pic.data = 3, "image/jpeg", "Cover", cover
-                if fmt == "flac":
-                    audio.clear_pictures()
-                    audio.add_picture(pic)
-                else:
-                    audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
-            audio.save()
-    except ImportError:
-        pass
+                audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+        audio.save()
 
 
 # --------------------------------------------------------------------------- Kodierung

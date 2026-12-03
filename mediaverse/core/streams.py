@@ -68,6 +68,8 @@ class Station:
     uuid: str = ""
     group: str = ""
     epg_id: str = ""            # Kanal-ID für den Programmführer (tvg-id)
+    user_agent: str = ""        # besondere Anfrage-Header aus der Senderliste
+    referrer: str = ""
     popularity: int = 0
 
     def to_dict(self) -> dict:
@@ -187,6 +189,8 @@ def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[St
             name=name, url=e.url, kind=kind, country=country or e.attrs.get("tvg-country", "").lower(),
             logo=e.logo, group=e.group, tags=tags, uuid=e.attrs.get("tvg-id", ""),
             epg_id=e.attrs.get("tvg-id", ""),
+            user_agent=e.attrs.get("vlc:http-user-agent", "") or e.attrs.get("http-user-agent", ""),
+            referrer=e.attrs.get("vlc:http-referrer", "") or e.attrs.get("http-referrer", ""),
         ))
     return result
 
@@ -399,3 +403,56 @@ def fetch_collection(radio: RadioBrowser, col: Collection, workers: int = 6) -> 
     if not stations and errors:
         raise ConnectionError(f"Radio-Browser nicht erreichbar: {errors[0]}")
     return stations
+
+
+# --------------------------------------------------------------------------- SRG SSR (Schweiz)
+# Offizielle Livestreams von SRF, RTS und RSI über die öffentliche Schnittstelle der
+# Play-Angebote. Die Streams sind nur in der Schweiz abrufbar (Geoblocking).
+
+SRG_API = "https://il.srgssr.ch/integrationlayer/2.0"
+SRG_TOKEN_URL = "https://tp.srgssr.ch/akahd/token?acl=*"
+SRG_UNITS = {"srf": "SRF", "rts": "RTS", "rsi": "RSI"}
+
+
+def fetch_srg_livestreams(get=_get) -> list[Station]:
+    stations, errors = [], []
+    for bu, label in SRG_UNITS.items():
+        try:
+            data = json.loads(get(f"{SRG_API}/{bu}/mediaList/video/livestreams.json"))
+        except Exception as exc:
+            errors.append(exc)
+            continue
+        for media in data.get("mediaList", []):
+            urn = media.get("urn")
+            if not urn:
+                continue
+            stations.append(Station(
+                name=media.get("title") or urn, url=f"srg:{urn}", kind="tv", country="ch",
+                logo=media.get("imageUrl", ""), tags=f"{label}, SRG SSR, nur in der Schweiz",
+                group=label, epg_id=media.get("title", ""),
+            ))
+    if not stations and errors:
+        raise ConnectionError(f"SRG-Schnittstelle nicht erreichbar: {errors[0]}")
+    return stations
+
+
+def resolve_srg(urn: str, get=_get) -> str:
+    """Ermittelt die aktuelle HLS-Adresse (ohne Kopierschutz) eines SRG-Livestreams."""
+    comp = json.loads(get(f"{SRG_API}/mediaComposition/byUrn/{urn}.json"))
+    chapters = comp.get("chapterList") or []
+    chapter = next((c for c in chapters if c.get("urn") == comp.get("chapterUrn")), chapters[0] if chapters else {})
+    blocked = chapter.get("blockReason")
+    if blocked:
+        raise PermissionError("Dieser Sender ist nur in der Schweiz verfügbar." if blocked == "GEOBLOCK"
+                              else f"Sender nicht verfügbar ({blocked}).")
+    resources = [r for r in chapter.get("resourceList", [])
+                 if r.get("protocol") in ("HLS", "HLS-DVR") and not r.get("drmList")]
+    if not resources:
+        raise PermissionError("Dieser Sender wird nur mit Kopierschutz angeboten.")
+    resources.sort(key=lambda r: {"HD": 0, "SD": 1}.get(r.get("quality"), 2))
+    url = resources[0]["url"]
+    if resources[0].get("tokenType") == "AKAMAI":
+        token = json.loads(get(SRG_TOKEN_URL)).get("token", {}).get("authparams")
+        if token:
+            url += ("&" if "?" in url else "?") + token
+    return url
