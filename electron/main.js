@@ -55,6 +55,11 @@ function startBackend() {
       // nur auf Prozesse, die das Backend startet – das Backend selbst ist Python.
       MEDIAVERSE_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1',
     };
+    if (process.platform === 'darwin') {
+      // Aus dem Finder gestartete Apps kennen die Homebrew-Pfade nicht (ffmpeg, welle-cli …)
+      const extra = ['/opt/homebrew/bin', '/usr/local/bin'].filter((d) => !(env.PATH || '').split(':').includes(d));
+      env.PATH = [env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin', ...extra].join(':');
+    }
     try {
       backendProc = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
@@ -154,6 +159,7 @@ function buildMenu() {
         { label: 'Radio', accelerator: 'CmdOrCtrl+4', click: cmd('page:radio') },
         { label: 'Fernsehen', accelerator: 'CmdOrCtrl+5', click: cmd('page:tv') },
         { label: 'Mediatheken & Portale', accelerator: 'CmdOrCtrl+6', click: cmd('page:online') },
+        { label: 'DAB+ & DVB-T2', accelerator: 'CmdOrCtrl+7', click: cmd('page:antenna') },
         { type: 'separator' },
         { label: 'Vollbild', accelerator: 'F11', click: cmd('fullscreen') },
         { label: 'Suchen', accelerator: 'CmdOrCtrl+F', click: cmd('search') },
@@ -166,7 +172,7 @@ function buildMenu() {
     { label: 'Hilfe', submenu: [
       { label: 'Fehlerprotokoll anzeigen', click: cmd('show-log') },
       { type: 'separator' },
-      { label: 'Über Mediaverse Player', click: cmd('about') },
+      { label: 'Über Mediaverse', click: cmd('about') },
     ] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -178,7 +184,7 @@ function createWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    title: 'Mediaverse Player',
+    title: 'Mediaverse',
     icon: path.join(ROOT, 'assets', 'icon.png'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
     show: false,
@@ -271,7 +277,7 @@ app.whenReady().then(async () => {
   try {
     backend = await startBackend();
   } catch (err) {
-    dialog.showErrorBox('Mediaverse Player', 'Das Backend konnte nicht gestartet werden.\n\n'
+    dialog.showErrorBox('Mediaverse', 'Das Backend konnte nicht gestartet werden.\n\n'
       + 'Für die Entwicklungsversion werden Python 3.10+ und die Pakete aus requirements.txt benötigt '
       + '(pip install -r requirements.txt).\n\n' + err.message);
     app.quit();

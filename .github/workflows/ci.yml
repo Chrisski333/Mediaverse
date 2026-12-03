@@ -156,7 +156,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/${{ github.repository }}/contents/docs/release-notes/${GITHUB_REF_NAME}.md?ref=${GITHUB_REF_NAME}" \
-            --jq .content | base64 -d > notes.md || echo "Mediaverse Player ${GITHUB_REF_NAME}" > notes.md
+            --jq .content | base64 -d > notes.md || echo "Mediaverse ${GITHUB_REF_NAME}" > notes.md
       - name: GitHub-Release erstellen bzw. Pakete anhängen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,5 +169,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "${{ github.repository }}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" --repo "${{ github.repository }}" \
-              --title "Mediaverse Player ${GITHUB_REF_NAME}" --notes-file notes.md --prerelease "${files[@]}"
+              --title "Mediaverse ${GITHUB_REF_NAME}" --notes-file notes.md --prerelease "${files[@]}"
           fi

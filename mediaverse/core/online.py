@@ -1,4 +1,4 @@
-"""Videoportale und Mediatheken (YouTube, Dailymotion, ARD, ZDF, ORF, NPO …) über yt-dlp.
+"""Videoportale und Mediatheken (YouTube, Twitch, ARD, ZDF, ORF, SRF, BBC, Rai, SVT …) über yt-dlp.
 
 Die Portale werden in der App als Webseite angezeigt; „In Mediaverse abspielen“ übergibt
 die Adresse der Seite an yt-dlp, das die aktuellen Stream-Adressen ermittelt. Abgespielt
@@ -14,14 +14,88 @@ import re
 import shutil
 from functools import lru_cache
 
+# Portale nach Regionen; „note“ weist auf Einschränkungen hin (Geoblocking, Anmeldung).
 PORTALS = [
-    {"key": "youtube", "label": "YouTube", "url": "https://www.youtube.com/", "kind": "video"},
-    {"key": "dailymotion", "label": "Dailymotion", "url": "https://www.dailymotion.com/", "kind": "video"},
-    {"key": "ardmediathek", "label": "ARD Mediathek", "url": "https://www.ardmediathek.de/", "kind": "video"},
-    {"key": "ardsounds", "label": "ARD Sounds", "url": "https://www.ardsounds.de/", "kind": "audio"},
-    {"key": "zdf", "label": "ZDF Mediathek", "url": "https://www.zdf.de/", "kind": "video"},
-    {"key": "orfon", "label": "ORF ON", "url": "https://on.orf.at/", "kind": "video"},
-    {"key": "npo", "label": "NPO Start", "url": "https://npo.nl/start", "kind": "video"},
+    # International
+    {"key": "youtube", "label": "YouTube", "url": "https://www.youtube.com/", "kind": "video", "group": "International"},
+    {"key": "twitch", "label": "Twitch", "url": "https://www.twitch.tv/", "kind": "video", "group": "International",
+     "note": "Livestreams, Videos und Clips"},
+    {"key": "dailymotion", "label": "Dailymotion", "url": "https://www.dailymotion.com/", "kind": "video",
+     "group": "International"},
+    {"key": "vimeo", "label": "Vimeo", "url": "https://vimeo.com/", "kind": "video", "group": "International"},
+    {"key": "kick", "label": "Kick", "url": "https://kick.com/", "kind": "video", "group": "International",
+     "note": "Livestreams"},
+    {"key": "archive", "label": "Internet Archive", "url": "https://archive.org/details/movies", "kind": "video",
+     "group": "International", "note": "Filme, Dokumentationen, Konzerte"},
+    {"key": "peertube", "label": "PeerTube (SepiaSearch)", "url": "https://sepiasearch.org/", "kind": "video",
+     "group": "International"},
+    {"key": "soundcloud", "label": "SoundCloud", "url": "https://soundcloud.com/", "kind": "audio",
+     "group": "International"},
+    {"key": "mixcloud", "label": "Mixcloud", "url": "https://www.mixcloud.com/", "kind": "audio", "group": "International"},
+    # Deutschland
+    {"key": "ardmediathek", "label": "ARD Mediathek", "url": "https://www.ardmediathek.de/", "kind": "video",
+     "group": "Deutschland"},
+    {"key": "zdf", "label": "ZDF Mediathek", "url": "https://www.zdf.de/", "kind": "video", "group": "Deutschland"},
+    {"key": "ardsounds", "label": "ARD Sounds", "url": "https://www.ardsounds.de/", "kind": "audio", "group": "Deutschland"},
+    {"key": "3sat", "label": "3sat Mediathek", "url": "https://www.3sat.de/", "kind": "video", "group": "Deutschland"},
+    {"key": "arte", "label": "ARTE", "url": "https://www.arte.tv/de/", "kind": "video", "group": "Deutschland"},
+    {"key": "phoenix", "label": "phoenix", "url": "https://www.phoenix.de/", "kind": "video", "group": "Deutschland"},
+    {"key": "kika", "label": "KiKA", "url": "https://www.kika.de/", "kind": "video", "group": "Deutschland"},
+    # Österreich und Schweiz
+    {"key": "orfon", "label": "ORF ON", "url": "https://on.orf.at/", "kind": "video", "group": "Österreich & Schweiz"},
+    {"key": "playsrf", "label": "Play SRF", "url": "https://www.srf.ch/play/tv", "kind": "video",
+     "group": "Österreich & Schweiz"},
+    {"key": "playrts", "label": "Play RTS", "url": "https://www.rts.ch/play/tv", "kind": "video",
+     "group": "Österreich & Schweiz"},
+    {"key": "playrsi", "label": "Play RSI", "url": "https://www.rsi.ch/play/tv", "kind": "video",
+     "group": "Österreich & Schweiz"},
+    {"key": "playsuisse", "label": "Play Suisse", "url": "https://www.playsuisse.ch/", "kind": "video",
+     "group": "Österreich & Schweiz", "note": "kostenlose Anmeldung"},
+    # Westeuropa
+    {"key": "npo", "label": "NPO Start", "url": "https://npo.nl/start", "kind": "video", "group": "Westeuropa",
+     "note": "Niederlande; teils DRM"},
+    {"key": "vrtmax", "label": "VRT MAX", "url": "https://www.vrt.be/vrtmax/", "kind": "video", "group": "Westeuropa",
+     "note": "Belgien; kostenlose Anmeldung"},
+    {"key": "francetv", "label": "france.tv", "url": "https://www.france.tv/", "kind": "video", "group": "Westeuropa",
+     "note": "Frankreich"},
+    {"key": "tv5monde", "label": "TV5MONDEplus", "url": "https://www.tv5monde.com/", "kind": "video",
+     "group": "Westeuropa", "note": "frankophon, weltweit"},
+    {"key": "bbciplayer", "label": "BBC iPlayer", "url": "https://www.bbc.co.uk/iplayer", "kind": "video",
+     "group": "Westeuropa", "note": "nur im Vereinigten Königreich"},
+    {"key": "bbcsounds", "label": "BBC Sounds", "url": "https://www.bbc.co.uk/sounds", "kind": "audio",
+     "group": "Westeuropa"},
+    # Südeuropa
+    {"key": "raiplay", "label": "RaiPlay", "url": "https://www.raiplay.it/", "kind": "video", "group": "Südeuropa",
+     "note": "Italien; teils nur in Italien"},
+    {"key": "rtveplay", "label": "RTVE Play", "url": "https://www.rtve.es/play/", "kind": "video", "group": "Südeuropa",
+     "note": "Spanien"},
+    {"key": "rtpplay", "label": "RTP Play", "url": "https://www.rtp.pt/play/", "kind": "video", "group": "Südeuropa",
+     "note": "Portugal"},
+    {"key": "ertflix", "label": "ERTFLIX", "url": "https://www.ertflix.gr/", "kind": "video", "group": "Südeuropa",
+     "note": "Griechenland"},
+    # Nordeuropa
+    {"key": "svtplay", "label": "SVT Play", "url": "https://www.svtplay.se/", "kind": "video", "group": "Nordeuropa",
+     "note": "Schweden; teils nur in Schweden"},
+    {"key": "nrktv", "label": "NRK TV", "url": "https://tv.nrk.no/", "kind": "video", "group": "Nordeuropa",
+     "note": "Norwegen"},
+    {"key": "drtv", "label": "DRTV", "url": "https://www.dr.dk/drtv/", "kind": "video", "group": "Nordeuropa",
+     "note": "Dänemark"},
+    {"key": "yleareena", "label": "Yle Areena", "url": "https://areena.yle.fi/", "kind": "video", "group": "Nordeuropa",
+     "note": "Finnland"},
+    # Mittel- und Osteuropa
+    {"key": "ctivysilani", "label": "ČT iVysílání", "url": "https://www.ceskatelevize.cz/ivysilani/", "kind": "video",
+     "group": "Mittel- & Osteuropa", "note": "Tschechien"},
+    {"key": "tvpvod", "label": "TVP VOD", "url": "https://vod.tvp.pl/", "kind": "video", "group": "Mittel- & Osteuropa",
+     "note": "Polen"},
+    # Übersee
+    {"key": "pbs", "label": "PBS", "url": "https://www.pbs.org/video/", "kind": "video", "group": "Übersee",
+     "note": "USA; teils nur in den USA"},
+    {"key": "cbcgem", "label": "CBC Gem", "url": "https://gem.cbc.ca/", "kind": "video", "group": "Übersee",
+     "note": "Kanada"},
+    {"key": "abciview", "label": "ABC iview", "url": "https://iview.abc.net.au/", "kind": "video", "group": "Übersee",
+     "note": "Australien"},
+    {"key": "sbsondemand", "label": "SBS On Demand", "url": "https://www.sbs.com.au/ondemand/", "kind": "video",
+     "group": "Übersee", "note": "Australien; Anmeldung"},
 ]
 
 # Bevorzugt H.264/AAC (kann Chromium direkt bzw. ffmpeg ohne Neukodierung verarbeiten),

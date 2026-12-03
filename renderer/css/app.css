@@ -1,4 +1,4 @@
-/* Mediaverse Player – Erscheinungsbild im Stil von Apple Music / Windows Media Player */
+/* Mediaverse – Erscheinungsbild im Stil von Apple Music / Windows Media Player */
 
 :root {
   --accent: #fa2d48;
@@ -359,7 +359,22 @@ textarea { background: var(--elevated); border: 1px solid var(--border); border-
 textarea:focus { border-color: var(--accent); }
 
 /* ------------------------------------------------------------------ Mediatheken & Videoportale */
-.portal-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; padding: 8px 24px 24px; align-content: start; overflow-y: auto; }
+.portal-home { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 24px; }
+.portal-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; padding: 4px 24px 12px; align-content: start; }
+.portal-group { font-size: 15px; font-weight: 700; margin: 14px 24px 6px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+.portal-search { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 0 24px 8px; }
+.portal-search .portal-query { flex: 1; min-width: 220px; }
+.portal-sources { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
+.search-results { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 24px; }
+.search-head { display: flex; align-items: center; gap: 12px; margin: 4px 0 8px; }
+.result-source h2 { font-size: 16px; margin: 16px 0 6px; }
+.result-row { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px; cursor: default; }
+.result-row:hover { background: var(--hover); }
+.result-thumb { width: 112px; height: 63px; flex: none; border-radius: 6px; overflow: hidden; background: var(--bg2, rgba(127,127,127,.15)); display: grid; place-items: center; }
+.result-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.result-text { flex: 1; min-width: 0; }
+.result-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.result-meta { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .portal-tile {
   display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 18px; border-radius: 14px; border: none;
   color: #fff; cursor: pointer; text-align: left; min-height: 120px;
@@ -379,3 +394,19 @@ textarea:focus { border-color: var(--accent); }
 .webview-host webview { flex: 1; width: 100%; height: 100%; }
 .check-inline { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); white-space: nowrap; }
 .check-inline input { accent-color: var(--accent); }
+
+/* ------------------------------------------------------------------ DAB+ & DVB-T2 */
+.antenna-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 24px 24px; }
+.antenna-setup { margin-bottom: 12px; }
+.antenna-setup h2 { font-size: 15px; margin: 14px 0 6px; }
+.antenna-setup p { margin: 6px 0; }
+.antenna-setup .icon { width: 18px; height: 18px; vertical-align: -4px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 8px 0; }
+.form-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+.form-row input[type=text] { min-width: 240px; }
+.net-address { flex: 1; min-width: 240px; }
+.source-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.scan-progress { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.scan-progress progress { width: 220px; }
+.station-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 8px; background: rgba(127, 127, 127, .15); }
+.antenna-empty { margin-top: 16px; }

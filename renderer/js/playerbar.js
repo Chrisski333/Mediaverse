@@ -17,7 +17,7 @@ export class PlayerBar {
     el.innerHTML = `
       <div class="pb-now">
         <button class="pb-art" title="Aktuelle Wiedergabe anzeigen"></button>
-        <div class="pb-text"><div class="pb-title">Mediaverse Player</div><div class="pb-artist"></div></div>
+        <div class="pb-text"><div class="pb-title">Mediaverse</div><div class="pb-artist"></div></div>
       </div>
       <div class="pb-center">
         <div class="pb-buttons">
@@ -102,7 +102,7 @@ export class PlayerBar {
 
   onCurrent(item) {
     this.el.querySelector('.pb-art').innerHTML = coverHtml(item?.cover, item?.kind || 'music');
-    this.el.querySelector('.pb-title').textContent = item ? (item.title || item.display_title) : 'Mediaverse Player';
+    this.el.querySelector('.pb-title').textContent = item ? (item.title || item.display_title) : 'Mediaverse';
     this.el.querySelector('.pb-title').title = item ? (item.title || item.display_title) : '';
     this.el.querySelector('.pb-artist').textContent = item ? [item.artist, item.album].filter(Boolean).join(' — ') : '';
     this.btn.fullscreen.disabled = false;
@@ -112,6 +112,9 @@ export class PlayerBar {
 
   onMediaTitle(text) {
     const item = this.player.current;
+    // DAB+: Begleittext kommt über welle-cli; Dateinamen aus der Adresse sind kein Titel
+    const fileName = decodeURIComponent((item?.url || '').split('?')[0].split('/').pop() || '');
+    if (item?.dab || text === fileName) return;
     if (item && ['radio', 'stream', 'tv'].includes(item.kind) && text && text !== item.title) {
       this.el.querySelector('.pb-artist').innerHTML = esc(text);
     }

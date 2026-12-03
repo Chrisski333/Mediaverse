@@ -188,7 +188,7 @@ def _ffmpeg_remux_cmd(spec: dict, encoder: tuple[str, str] | None = None) -> lis
         return None
     if encoder is None and spec.get("video_codec") != "h264":
         return None   # Umpacken nur bei H.264; sonst mit Encoder umwandeln
-    if url.startswith(("dvd://", "bd://", "cdda://")):
+    if url.startswith(("dvd://", "bd://", "cdda://", "dvb://")):
         return None
     headers = _spec_headers(spec)
 
@@ -264,26 +264,6 @@ def ffmpeg_encoders() -> frozenset[str]:
 
 def h264_encoders(available: frozenset[str]) -> list[tuple[str, str]]:
     return [(name, opts) for name, opts in H264_ENCODERS if name in available]
-
-
-def _probe_video_codec(spec: dict) -> str | None:
-    """Videoformat eines Netz-Streams per ffprobe (für das günstige Umpacken bei H.264)."""
-    exe = shutil.which("ffprobe")
-    url = spec["url"]
-    if not exe or not url.startswith(("http://", "https://")):
-        return None
-    headers = _spec_headers(spec)
-    cmd = [exe, "-v", "error", "-user_agent", headers.get("user-agent") or STREAM_USER_AGENT]
-    extra = "".join(f"{k.title()}: {v}\r\n" for k, v in headers.items() if k != "user-agent")
-    if extra:
-        cmd += ["-headers", extra]
-    cmd += ["-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", url]
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-                             creationflags=NO_WINDOW).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.splitlines()[0] if out else None
 
 
 def _mpv_encode_options(spec: dict, port: int, encoder: tuple[str, str] = H264_ENCODERS[0]) -> dict:
@@ -493,21 +473,23 @@ def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: Trans
                      session_id: str) -> None:
     """Schreibt den umgewandelten Datenstrom über ``write``, bis der Client trennt.
 
-    Reihenfolge: H.264 nur umpacken (ffmpeg) → mit libmpv umwandeln (verfügbarer H.264-Encoder,
-    auf dem Mac notfalls VideoToolbox) → mit ffmpeg umwandeln. Ein Weg gilt als gescheitert,
-    wenn er keine Daten geliefert hat; die Fehlermeldung nennt die Ursache.
+    Reihenfolge: H.264 nur umpacken (ffmpeg; nur wenn das Videoformat bereits bekannt ist, z. B.
+    aus der Analyse durch libmpv) → mit libmpv umwandeln (verfügbarer H.264-Encoder, auf dem Mac
+    notfalls VideoToolbox) → mit ffmpeg umwandeln. Mit ``encode`` wird nie nur umgepackt (wenn
+    der Browser das umgepackte Video nicht abspielen konnte). Ein Weg gilt als gescheitert, wenn
+    er keine Daten (bzw. kein Bild) geliefert hat; die Fehlermeldung nennt die Ursache.
     """
     sessions.stop_all()   # nur eine Umwandlung gleichzeitig (z. B. nach dem Spulen)
     spec = dict(spec)
-    disc = spec["url"].startswith(("dvd://", "bd://", "cdda://"))
-    if not spec.get("video_codec") and not disc and shutil.which("ffmpeg"):
-        spec["video_codec"] = _probe_video_codec(spec)   # H.264-Streams nur umpacken
+    disc = spec["url"].startswith(("dvd://", "bd://", "cdda://", "dvb://"))
     errors: list[str] = []
     attempts: list[tuple[str, Callable[[threading.Event], tuple[int, str]]]] = []
-    remux = _ffmpeg_remux_cmd(spec)
+    remux = None if spec.get("encode") else _ffmpeg_remux_cmd(spec)
     if remux:
         attempts.append(("ffmpeg (umpacken)", lambda ev: _run_ffmpeg(remux, write, sessions, session_id, ev)))
-    for enc in h264_encoders(mpv_encoders()):
+    # Encoder-Liste nicht ermittelbar (ältere libmpv): wie bisher libx264 versuchen
+    mpv_list = h264_encoders(mpv_encoders()) or ([H264_ENCODERS[0]] if load_mpv() is not None else [])
+    for enc in mpv_list:
         attempts.append((f"libmpv ({enc[0]})", lambda ev, enc=enc: _run_mpv(spec, enc, write, sessions,
                                                                              session_id, ev)))
     if not disc:

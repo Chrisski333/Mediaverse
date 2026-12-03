@@ -1,6 +1,6 @@
 <img src="assets/icon.png" alt="" width="96" align="right">
 
-# Mediaverse Player
+# Mediaverse
 
 Ein plattformübergreifender Media-Player für **Windows, macOS und Linux** auf Basis von
 **Electron**. Das Bedienkonzept orientiert sich am Windows Media Player (Mediathek,
@@ -17,6 +17,10 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
 |---|---|---|
 | ![](docs/screenshots/cd.png) | ![](docs/screenshots/tv-epg.png) | ![](docs/screenshots/programm.png) |
 
+| Mediatheken & Portale | Übergreifende Suche |
+|---|---|
+| ![](docs/screenshots/mediatheken.png) | ![](docs/screenshots/suche.png) |
+
 ## Funktionen
 
 1. **Audio- und Videodateien in allen gängigen Formaten**
@@ -29,8 +33,8 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
 3. **Audio-CDs abspielen und rippen** nach **WAV, MP3, M4A (AAC), OGA (Ogg Vorbis)** und
    zusätzlich **FLAC**. Album- und Titelinformationen samt Cover kommen von
    [MusicBrainz](https://musicbrainz.org) und lassen sich bearbeiten. Qualitätsstufen
-   128–320 kbit/s, Tags und Cover in den Dateien (ID3v2.3 bzw. RIFF-INFO, damit auch der
-   Windows-Explorer sie anzeigt), gerippte Titel landen automatisch in der Mediathek. Dateien heißen
+   128–320 kbit/s, Tags und Cover in den Dateien (ID3v2.3; bei WAV zusätzlich ein RIFF-INFO-Block
+   so, wie ihn der Windows-Explorer erwartet), gerippte Titel landen automatisch in der Mediathek. Dateien heißen
    standardmäßig wie der Titel (`Interpret/Album/Titel.mp3`); die Vorlage ist änderbar, unzulässige
    Zeichen werden automatisch entfernt bzw. durch Leerzeichen ersetzt. Enthält die verwendete libmpv keine CD-Unterstützung
    (z. B. unter Windows), liest Mediaverse die Audiodaten selbst vom Laufwerk.
@@ -44,7 +48,8 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      Regionalprogramme, Irland, Vereinigtes Königreich sowie Studentenradios UK & Irland.
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
      [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv),
-     dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz); eigene M3U-Listen
+     dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz) und SAT.1 (sofern der
+     Stream des Weiterverbreiters erreichbar ist); eigene M3U-Listen
      und Sender-URLs möglich. Radiosender, die in diesen Listen auftauchen, werden erkannt und
      standardmäßig ausgeblendet („Radiosender anzeigen“); Streams ohne Bild laufen automatisch
      über die Audio-Wiedergabe.
@@ -54,10 +59,30 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      in der Wiedergabe und eine Programmübersicht. Standardquellen für DE, AT, CH, UK und IE
      (epgshare01), EPG-Adressen aus M3U-Listen (`x-tvg-url`) und eigene Quellen.
    * Favoriten für Radio- und TV-Sender.
-6. **Mediatheken & Videoportale:** YouTube, Dailymotion, ARD Mediathek, ARD Sounds, ZDF Mediathek,
-   ORF ON und NPO Start werden in der App angezeigt; „In Mediaverse abspielen“ übernimmt die geöffnete
-   Sendung in den eigenen Player (Warteschlange, Bild-in-Bild, Vollbild). Grundlage ist
-   [yt-dlp](https://github.com/yt-dlp/yt-dlp); Electron dient dabei als JavaScript-Laufzeit für YouTube.
+6. **Mediatheken & Portale:** über 40 Angebote, nach Regionen geordnet –
+   * International: YouTube, **Twitch** (Livestreams, Videos, Clips), Dailymotion, Vimeo, Kick, Internet
+     Archive, PeerTube, SoundCloud, Mixcloud
+   * Deutschland: ARD Mediathek, ZDF Mediathek, ARD Sounds, 3sat, ARTE, phoenix, KiKA
+   * Österreich & Schweiz: ORF ON, Play SRF, Play RTS, Play RSI, Play Suisse
+   * Westeuropa: NPO Start, VRT MAX, france.tv, TV5MONDEplus, BBC iPlayer, BBC Sounds
+   * Süd-, Nord-, Mittel- und Osteuropa: RaiPlay, RTVE Play, RTP Play, ERTFLIX, SVT Play, NRK TV, DRTV,
+     Yle Areena, ČT iVysílání, TVP VOD
+   * Übersee: PBS, CBC Gem, ABC iview, SBS On Demand
+
+   Die Portale werden in der App angezeigt; „In Mediaverse abspielen“ übernimmt die geöffnete Sendung in
+   den eigenen Player (Warteschlange, Bild-in-Bild, Vollbild). Die **übergreifende Suche** durchsucht auf
+   einmal die Mediatheken von ARD, ZDF, ORF, SRF, 3sat, ARTE, KiKA, phoenix u. a. (über
+   [MediathekViewWeb](https://mediathekviewweb.de)), YouTube, Dailymotion, das Internet Archive und
+   PeerTube; Treffer laufen per Doppelklick. Grundlage ist [yt-dlp](https://github.com/yt-dlp/yt-dlp);
+   Electron dient dabei als JavaScript-Laufzeit für YouTube.
+7. **DAB+ und DVB-T2 über Antenne:**
+   * **DAB+** mit einem RTL-SDR-Stick (Chip RTL2832U, z. B. ein älterer DVB-T-Stick) und dem freien
+     Programm [welle.io](https://www.welle.io) (`welle-cli`): Sendersuchlauf über alle Kanäle 5A–13F,
+     Wiedergabe mit Begleittext (DLS). Über `rtl_tcp` kann der Stick auch an einem anderen Rechner hängen.
+   * **DVB-T2** mit USB-Stick unter **Linux** (Sendersuchlauf mit `w_scan2` oder Import einer
+     `channels.conf`), auf allen Systemen über Netzwerk-Tuner: **Tvheadend** (z. B. Raspberry Pi mit
+     dem USB-Stick, inkl. Programmführer) und **HDHomeRun**. Verschlüsselte Sender (freenet TV)
+     werden erkannt und ausgeblendet.
 
 Helles und dunkles Erscheinungsbild, standardmäßig wie im System eingestellt:
 
@@ -71,7 +96,7 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 ```
 ┌──────────────────────── Electron ────────────────────────┐
 │ Oberfläche (HTML/CSS/JS)            <video>-Element       │
-│  Mediathek · Disc · Radio · TV       ▲ direkt (MP4/WebM)  │
+│  Mediathek · Disc · Radio · TV · DAB+ ▲ direkt (MP4/WebM) │
 │  Warteschlange · Player-Leiste       ▲ hls.js (TV-Streams)│
 │                                      ▲ Live-Umwandlung    │
 └──────────────┬───────────────────────┼────────────────────┘
@@ -80,6 +105,7 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 │ Python-Backend                                            │
 │  Mediathek (SQLite) · Laufwerke · CD-Inhaltsverzeichnis    │
 │  MusicBrainz · Rippen · Radio-/TV-Verzeichnisse            │
+│  Portale/Suche (yt-dlp) · welle-cli (DAB+) · DVB-Tuner     │
 │  libmpv: Audio-Wiedergabe (Musik, CD, Radio)               │
 │  libmpv/ffmpeg: Video → fragmentiertes MP4 (H.264/AAC)     │
 └───────────────────────────────────────────────────────────┘
@@ -93,12 +119,14 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
   * sonst über die **Live-Umwandlung** des Backends: libmpv wandelt die Quelle (auch `dvd://`
     und `bd://`) fortlaufend in fragmentiertes MP4 um; Untertitel werden dabei eingebrannt.
     Ist das Video bereits H.264 und nur der Ton inkompatibel, packt ffmpeg (falls installiert)
-    nur um, ohne das Bild neu zu kodieren.
+    nur um, ohne das Bild neu zu kodieren. Kann der Browser das umgepackte Video nicht abspielen,
+    wird es vollständig neu kodiert.
 
 ```
 electron/            Hauptprozess (startet Backend, Fenster, Menü, Dateidialoge) und Preload
 renderer/            Oberfläche: index.html, css/, js/ (Player, Seiten, Bausteine)
-mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, CD-Sektorleser, Rippen, Radio/TV, EPG
+mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, CD-Sektorleser, Rippen, Radio/TV, EPG,
+                     Portale und Suche, DAB+/DVB-T2 (antenna.py)
 assets/              App-Symbol (icon.svg als Quelle, icon.png für die Pakete)
 mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse und Live-Umwandlung
 packaging/           PyInstaller-Build des Backends
@@ -117,13 +145,16 @@ sudo apt install python3-venv libmpv2 ffmpeg
 ```
 
 Fedora: `sudo dnf install mpv-libs ffmpeg`. Für kopiergeschützte DVDs zusätzlich `libdvdcss2`,
-für fehlerkorrigierendes Rippen `cdparanoia`.
+für fehlerkorrigierendes Rippen `cdparanoia`, für DAB+ `welle.io`, für den DVB-T2-Suchlauf `w-scan2`.
 
 ### macOS
 
 ```bash
 brew install python node mpv ffmpeg
 ```
+
+Für DAB+ welle.io von [welle.io](https://www.welle.io) installieren (bzw. `welle-cli` selbst übersetzen)
+und den Pfad ggf. auf der Seite „DAB+ & DVB-T2“ angeben.
 
 ### Windows
 
@@ -187,7 +218,7 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
-| Strg/⌘ + 1 … 6 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale |
+| Strg/⌘ + 1 … 7 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale, DAB+ & DVB-T2 |
 
 Medientasten der Tastatur werden ebenfalls unterstützt. Dateien, Ordner und URLs können beim
 Start übergeben oder ins Fenster gezogen werden.
@@ -217,9 +248,16 @@ Playwright mit Chromium).
   aufgelöst; Sender, die im Verzeichnis fehlen, erscheinen nicht.
 * **Videoportale und Mediatheken** ändern ihre Seiten regelmäßig; dann muss yt-dlp aktualisiert
   werden. Inhalte mit Kopierschutz (DRM, z. B. große Teile von NPO Start) lassen sich nicht abspielen.
-* **Sat.1** und andere private Sender bieten keine frei zugänglichen Livestreams an (nur über
-  Joyn mit Anmeldung und Kopierschutz). Einzelne Einträge wie „ProSieben Maxx“ in den
-  Community-Listen sind Weiterverbreitungen Dritter, keine offiziellen Angebote. Mitschnitte sind nur für den privaten Gebrauch gestattet.
+  Viele ausländische Mediatheken sind nur im jeweiligen Land abrufbar (BBC iPlayer, RaiPlay, SVT Play,
+  PBS, ABC iview …), einige verlangen eine kostenlose Anmeldung. Die übergreifende Suche umfasst nur
+  Quellen mit frei zugänglicher Suchschnittstelle (Twitch und die ausländischen Mediatheken nicht).
+* **Private Sender** (SAT.1, ProSieben, sixx, SAT.1 Gold …) bieten selbst keine frei zugänglichen
+  Livestreams an (nur über Joyn mit Anmeldung und Kopierschutz). Die Einträge in den Community-Listen
+  stammen von Weiterverbreitern, z. B. den Teststreams des slowakischen Kabelnetzbetreibers Antik, und
+  können jederzeit verschwinden. Mitschnitte sind nur für den privaten Gebrauch gestattet.
+* **DAB+ und DVB-T2** sind mit nachgebildeten Geräten (welle-cli, HDHomeRun) getestet, nicht mit echten
+  Sticks. DVB-T2 per USB-Stick funktioniert nur unter Linux (macOS und Windows bieten libmpv keinen
+  Zugriff auf DVB-Tuner); unter macOS und Windows über Tvheadend oder HDHomeRun.
 * **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.
   Für Radiosender gibt es kaum EPG-Daten – angezeigt wird dort vor allem der laufende Titel.
 * **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt
@@ -247,4 +285,4 @@ xvfb-run -a npm run test:e2e
 Der zweite Befehl startet die echte Electron-App und spielt erzeugte Testmedien ab (benötigt
 ffmpeg und libmpv; `xvfb-run` nur unter Linux ohne Bildschirm; mit `dvdauthor` wird zusätzlich
 eine DVD getestet). Mit `SCREENSHOT_DIR=…` entstehen Bildschirmfotos aller Seiten, mit
-`E2E_EXECUTABLE=dist/linux-unpacked/mediaverse-player` wird die fertig gepackte App geprüft.
+`E2E_EXECUTABLE=dist/linux-unpacked/mediaverse` wird die fertig gepackte App geprüft.

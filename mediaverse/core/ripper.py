@@ -131,13 +131,31 @@ def _riff_info_chunk(fields: dict[str, str]) -> bytes:
     for key, value in fields.items():
         if not value:
             continue
-        data = value.encode("utf-8") + b"\0"
+        data = _ansi(value) + b"\0"
         body += key.encode("ascii") + struct.pack("<I", len(data)) + data + (b"\0" if len(data) % 2 else b"")
     return b"LIST" + struct.pack("<I", len(body)) + body
 
 
+def _ansi(text: str) -> bytes:
+    """RIFF-INFO-Texte liest Windows als Windows-1252; fehlende Zeichen werden angenähert."""
+    import unicodedata
+
+    out = bytearray()
+    for ch in text:
+        try:
+            out += ch.encode("cp1252")
+        except UnicodeEncodeError:
+            plain = unicodedata.normalize("NFKD", ch).encode("cp1252", "ignore")
+            out += plain or b"?"
+    return bytes(out)
+
+
 def write_wav_info(path: Path, fields: dict[str, str]) -> None:
-    """Fügt einen LIST/INFO-Block vor dem Audiodaten-Block ein (vorhandener wird ersetzt)."""
+    """Schreibt einen LIST/INFO-Block direkt hinter den Audiodaten (vorhandener wird ersetzt).
+
+    Der Windows-Explorer wertet INFO-Blöcke nur hinter dem ``data``-Block aus (unter Windows
+    geprüft); andere Programme lesen sie an jeder Stelle. Der ID3-Block bleibt dahinter erhalten.
+    """
     raw = path.read_bytes()
     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
         return
@@ -150,9 +168,9 @@ def write_wav_info(path: Path, fields: dict[str, str]) -> None:
         pos = end
     out = b""
     for cid, chunk in chunks:
+        out += chunk
         if cid == b"data":
             out += _riff_info_chunk(fields)
-        out += chunk
     path.write_bytes(b"RIFF" + struct.pack("<I", len(out) + 4) + b"WAVE" + out)
 
 
@@ -161,7 +179,7 @@ def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes 
     total = len(info.tracks)
     artist = track.artist or info.artist
     year = str(info.year) if info.year else ""
-    comment = "Gerippt mit Mediaverse Player"
+    comment = "Gerippt mit Mediaverse"
     if fmt in ("mp3", "wav"):
         from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TXXX
         if fmt == "mp3":

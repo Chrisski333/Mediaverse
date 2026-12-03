@@ -1,12 +1,12 @@
 {
-  "name": "mediaverse-player",
-  "productName": "Mediaverse Player",
-  "version": "0.4.1",
+  "name": "mediaverse",
+  "productName": "Mediaverse",
+  "version": "0.5.0",
   "description": "Plattformübergreifender Media-Player für Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV",
-  "homepage": "https://github.com/Chrisski333/Mediaverse_Player",
+  "homepage": "https://github.com/Chrisski333/Mediaverse",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Chrisski333/Mediaverse_Player.git"
+    "url": "https://github.com/Chrisski333/Mediaverse.git"
   },
   "main": "electron/main.js",
   "scripts": {
@@ -24,8 +24,8 @@
     "playwright": "1.63.0"
   },
   "build": {
-    "appId": "org.mediaverse.player",
-    "productName": "Mediaverse Player",
+    "appId": "org.mediaverse.app",
+    "productName": "Mediaverse",
     "files": [
       "electron/**",
       "renderer/**",
@@ -64,7 +64,7 @@
       "desktop": {
         "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
       },
-      "maintainer": "Mediaverse Player",
+      "maintainer": "Mediaverse",
       "icon": "assets/icon.png"
     },
     "nsis": {
@@ -89,6 +89,6 @@
     "icon": "assets/icon.png"
   },
   "author": {
-    "name": "Mediaverse Player"
+    "name": "Mediaverse"
   }
 }

@@ -97,6 +97,27 @@ function serve(dir) {
     '.m3u': 'audio/x-mpegurl', '.xml': 'application/xml' };
   const server = http.createServer((req, res) => {
     let name = path.basename(decodeURIComponent(req.url.split('?')[0]));
+    const host = `http://${req.headers.host}`;
+    if (name === 'mvw') {
+      // Nachbildung der MediathekViewWeb-Suche
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const q = JSON.parse(body).queries[0].query;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ err: null, result: { results: [{
+          channel: 'ZDF', topic: 'Testreihe', title: `Suchtreffer ${q}`, timestamp: 1764000000, duration: 20,
+          url_video: `${host}/sendung.mp4`, url_website: `${host}/sendung.html` }] } }));
+      });
+      return;
+    }
+    if (name === 'lineup.json') {
+      // Nachbildung eines HDHomeRun-Netzwerktuners
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ GuideNumber: '1', GuideName: 'Antennen-TV HD', URL: `${host}/live.m3u8` },
+        { GuideNumber: '2', GuideName: 'Bezahlsender', URL: `${host}/live.m3u8`, DRM: 1 }]));
+      return;
+    }
     // Wie strenge Sender-CDNs: Adresse ohne .m3u8-Endung, nur Browser-Anfragen (Sec-Fetch-*) erlaubt
     if (name === 'sender-live' || req.url.includes('/cdn/')) {
       if (!req.headers['sec-fetch-mode']) { res.writeHead(403); res.end(); return; }
@@ -138,17 +159,23 @@ async function main() {
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
     library_folders: [media], theme: process.env.E2E_THEME || 'dark', musicbrainz_lookup: false,
     record_folder: path.join(tmp, 'mitschnitte'),
+    welle_cli_path: path.join(ROOT, 'tests', 'fixtures', 'fake_welle_cli.py'),
   }));
 
+  // Testserver für Streams, Mediathek-Suche und Netzwerk-Tuner (vor dem App-Start: Adresse für die Umgebung)
+  const server = await serve(path.join(media, '..', 'streams'));
+  const base = `http://127.0.0.1:${server.address().port}`;
   const cdDir = makeCd(path.join(tmp, 'cd'));
   const ripDir = path.join(tmp, 'rips');
   const recDir = path.join(tmp, 'mitschnitte');
   const app = await electron.launch({
-    // E2E_EXECUTABLE: fertig gebaute App testen (z. B. dist/linux-unpacked/mediaverse-player)
+    // E2E_EXECUTABLE: fertig gebaute App testen (z. B. dist/linux-unpacked/mediaverse)
     executablePath: process.env.E2E_EXECUTABLE || require(path.join(ROOT, 'node_modules', 'electron')),
     args: process.env.E2E_EXECUTABLE ? ['--no-sandbox'] : [ROOT, '--no-sandbox'],
     cwd: ROOT,
-    env: { ...process.env, MEDIAVERSE_HOME: home, MEDIAVERSE_TEST_DRIVE: cdDir, MEDIAVERSE_MPV_OPTS: process.env.MEDIAVERSE_MPV_OPTS || 'ao=null' },
+    env: { ...process.env, MEDIAVERSE_HOME: home, MEDIAVERSE_TEST_DRIVE: cdDir, MEDIAVERSE_MPV_OPTS: process.env.MEDIAVERSE_MPV_OPTS || 'ao=null',
+      MEDIAVERSE_MEDIATHEK_API: `${base}/mvw`, MEDIAVERSE_DAB_WAIT: '0.6',
+      FAKE_WELLE_MP3: path.join(media, '..', 'streams', 'radio.mp3') },
   });
   if (process.env.E2E_DEBUG) {
     app.process().stderr.on('data', (d) => process.stderr.write(`[main] ${d}`));
@@ -253,8 +280,6 @@ async function main() {
     check(true, 'Bild-in-Bild beendet');
 
     console.log('Streams (lokaler Testserver)');
-    const server = await serve(path.join(media, '..', 'streams'));
-    const base = `http://127.0.0.1:${server.address().port}`;
     const openUrl = (url) => app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0].webContents.send('open-paths', [u]), url);
     await openUrl(`${base}/live.m3u8`);
     await win.waitForFunction(() => {
@@ -402,8 +427,10 @@ ${base}/nurton.m3u8
     await nav('online');
     await win.waitForSelector('.portal-tile');
     const tiles = await win.$$eval('.portal-tile .portal-name', (els) => els.map((e) => e.textContent));
-    check(tiles.join('|') === 'YouTube|Dailymotion|ARD Mediathek|ARD Sounds|ZDF Mediathek|ORF ON|NPO Start',
-      `Kacheln: ${tiles.join(', ')}`);
+    const groups = await win.$$eval('.portal-group', (els) => els.map((e) => e.textContent));
+    check(['YouTube', 'Twitch', 'ARD Mediathek', 'ZDF Mediathek', 'ORF ON', 'Play SRF', 'BBC iPlayer', 'RaiPlay', 'SVT Play',
+      'NPO Start', 'france.tv'].every((t) => tiles.includes(t)) && tiles.length >= 40 && groups.length >= 6,
+    `${tiles.length} Kacheln in ${groups.length} Gruppen, darunter Twitch, BBC iPlayer, RaiPlay, SVT Play`);
     await shot('12a-mediatheken');
     await win.click('.portal-tile:has-text("ZDF Mediathek")');
     await win.waitForSelector('.webview-host:not([hidden]) webview');
@@ -418,7 +445,7 @@ ${base}/nurton.m3u8
       const v = document.querySelector('.np-video video');
       return /^Testsendung/.test(document.querySelector('.pb-title').textContent) && v.videoWidth > 0 && v.currentTime > 1;
     }, null, { timeout: 60000 });
-    check(true, 'Video einer Mediatheksseite läuft im Mediaverse-Player');
+    check(true, 'Video einer Mediatheksseite läuft in Mediaverse');
     await shot('12c-mediathek-video');
     await nav('online');
     await win.fill('.browser-bar .address', `${base}/podcast.html`);
@@ -430,6 +457,54 @@ ${base}/nurton.m3u8
       return /^Podcastfolge/.test(document.querySelector('.pb-title').textContent) && m * 60 + sec >= 2;
     }, null, { timeout: 60000 });
     check(true, 'Podcast (Audio) einer Mediatheksseite läuft über die Audio-Engine');
+    await win.click('#playerbar [data-a="stop"]');
+
+    console.log('Übergreifende Suche');
+    await nav('online');
+    await win.click('.browser-bar [data-a="home"]');
+    await win.evaluate(() => document.querySelectorAll('.portal-sources input').forEach((i) => { i.checked = i.value === 'mediathek'; }));
+    await win.fill('.portal-query', 'Alpen');
+    await win.press('.portal-query', 'Enter');
+    await win.waitForSelector('.result-row:has-text("Suchtreffer Alpen")', { timeout: 30000 });
+    check((await win.textContent('.result-row .result-meta')).includes('ZDF · Testreihe'), 'Suche in den Mediatheken liefert Treffer');
+    await shot('12d-suche');
+    await win.dblclick('.result-row .result-title');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'Suchtreffer Alpen' && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    check(true, 'Suchtreffer läuft direkt im Player');
+    await win.click('#playerbar [data-a="stop"]');
+
+    console.log('DAB+ und DVB-T2');
+    await nav('antenna');
+    await win.waitForSelector('.antenna-setup');
+    check((await win.textContent('.antenna-setup')).includes('welle-cli gefunden'), 'welle-cli wird erkannt');
+    await win.click('[data-a="dab-scan"]');
+    await win.waitForSelector('.station-row:has-text("Deutschlandfunk")', { timeout: 120000 });
+    const dabNames = await win.$$eval('.station-row .result-title', (els) => els.map((e) => e.textContent));
+    check(dabNames.join('|') === 'ANTENNE BAYERN|Deutschlandfunk|Dlf Kultur', `DAB+-Suchlauf findet ${dabNames.join(', ')}`);
+    await shot('15a-dab');
+    await win.dblclick('.station-row:has-text("Dlf Kultur") .result-title');
+    await win.waitForFunction(() => {
+      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
+      return document.querySelector('.pb-title').textContent === 'Dlf Kultur' && m * 60 + sec >= 2;
+    }, null, { timeout: 30000 });
+    check((await win.textContent('.pb-artist')).includes('Konzert am Abend'), 'DAB+-Sender läuft (mit Begleittext)');
+    await win.click('#playerbar [data-a="stop"]');
+    await win.click('.tab[data-t="dvb"]');
+    await win.selectOption('.net-kind', 'hdhomerun');
+    await win.fill('.net-address', base.replace('http://', ''));
+    await win.click('[data-a="dvb-network"]');
+    await win.waitForSelector('.station-row:has-text("Antennen-TV HD")', { timeout: 20000 });
+    check(!(await win.$('.station-row:has-text("Bezahlsender")')), 'HDHomeRun-Senderliste (verschlüsselte Sender ausgeblendet)');
+    await shot('15b-dvb');
+    await win.dblclick('.station-row:has-text("Antennen-TV HD") .result-title');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'Antennen-TV HD' && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    check(true, 'DVB-T2-Sender über Netzwerk-Tuner läuft');
     await win.click('#playerbar [data-a="stop"]');
     server.close();
 

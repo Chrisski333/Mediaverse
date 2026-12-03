@@ -52,7 +52,7 @@ def test_token_required(backend):
         backend("/api/state", token="falsch")
     assert err.value.code == 403
     state = backend("/api/state")
-    assert state["app"] == "Mediaverse Player"
+    assert state["app"] == "Mediaverse"
     assert {f["key"] for f in state["rip_formats"]} == {"mp3", "m4a", "oga", "flac", "wav"}
 
 

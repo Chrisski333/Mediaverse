@@ -285,6 +285,49 @@ def merge_stations(*lists: list[Station]) -> list[Station]:
     return result
 
 
+# Sender, die in den Listen fehlen, deren Streams aber nach demselben Schema wie bereits
+# gelistete Sender erreichbar sein können (z. B. SAT.1 neben SAT.1 Gold beim slowakischen
+# Kabelnetzbetreiber Antik). Sie erscheinen nur, wenn eine der Adressen tatsächlich antwortet.
+TV_CANDIDATES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
+    "de": [
+        ("SAT.1", "SAT1.de@SD", (
+            "https://dash4.antik.sk/live/test_sat_eins_tizen/playlist.m3u8",
+            "https://dash2.antik.sk/live/test_sat_eins_tizen/playlist.m3u8",
+            "https://dash4.antik.sk/live/test_sat1_tizen/playlist.m3u8",
+        )),
+    ],
+}
+
+
+def _is_playlist(url: str, get=None) -> bool:
+    try:
+        data = (get or (lambda u: _get(u, timeout=6)))(url)
+    except Exception:
+        return False
+    return data[:7] == b"#EXTM3U"
+
+
+def probe_candidates(code: str, present: list[Station], get=None) -> list[Station]:
+    """Prüft die Kandidaten für ein Land; liefert die erreichbaren (nicht schon gelisteten) Sender."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    have = {normalize_name(s.name) for s in present}
+    wanted = [c for c in TV_CANDIDATES.get(code, []) if normalize_name(c[0]) not in have]
+    if not wanted:
+        return []
+
+    def check(cand: tuple[str, str, tuple[str, ...]]) -> Station | None:
+        name, epg_id, urls = cand
+        for url in urls:
+            if _is_playlist(url, get):
+                return Station(name=name, url=url, kind="tv", country=code, epg_id=epg_id, uuid=epg_id,
+                               tags="Weiterverbreitung")
+        return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return [st for st in pool.map(check, wanted) if st]
+
+
 def fetch_tv_country(code: str) -> list[Station]:
     """iptv-org-Länderliste, ergänzt um die kuratierte Free-TV-Liste (sofern erreichbar)."""
     lists, errors = [], []
@@ -296,6 +339,7 @@ def fetch_tv_country(code: str) -> list[Station]:
     if not lists:
         raise errors[0]
     stations = merge_stations(*lists)
+    stations += probe_candidates(code, stations)
     stations.sort(key=lambda s: s.name.lower())
     return stations
 

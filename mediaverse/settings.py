@@ -34,6 +34,9 @@ DEFAULTS: dict[str, Any] = {
     "epg_sources": [],
     "custom_playlists_m3u": [],
     "dvd_device": "",
+    "welle_cli_path": "",       # DAB+: welle-cli (leer = automatisch suchen)
+    "dab_input": "",            # DAB+: Eingang für welle-cli -F (z. B. rtl_tcp,192.168.1.10:1234)
+    "dvb_country": "DE",        # DVB-T2: Land für den Suchlauf
     "window_geometry": "",
 }
 

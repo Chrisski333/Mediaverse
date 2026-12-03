@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from mediaverse import APP_NAME, __version__
-from mediaverse.core import cdreader, discs, epg, online, streams
+from mediaverse.core import antenna, cdreader, discs, epg, online, online_search, streams
 from mediaverse.core.epg import EpgStore
 from mediaverse.core.cd import CdInfo, apply_release, download_cover, lookup_musicbrainz, read_toc
 from mediaverse.core.discs import Drive
@@ -78,6 +78,8 @@ class Api:
         self.epg = EpgStore(data_dir() / "epg")
         self.recorder = Recorder(self.bus, settings, library)
         self.epg_playlist_urls: list[str] = []   # EPG-Adressen aus geladenen M3U-Listen
+        self.dab = antenna.DabReceiver(data_dir() / "dab.json", lambda k, d="": self.settings.get(k) or d)
+        self.dvb = antenna.DvbTuner(data_dir())
         self.base_url = ""          # wird nach dem Start des HTTP-Servers gesetzt
         self.token = ""
 
@@ -452,10 +454,66 @@ class Api:
         except KeyError as exc:
             raise ApiError("Unbekannter Mitschnitt", 404) from exc
 
+    # ------------------------------------------------------------------ Antenne: DAB+ und DVB-T2
+
+    def antenna_state(self) -> dict:
+        tool = self.dab.tool()
+        return {
+            "dab": {"tool": tool, "running": self.dab.running(), "channel": self.dab.channel,
+                    "stations": self.dab.stations, "scan": dict(self.dab.scan_state),
+                    "channels": antenna.DAB_CHANNELS},
+            "dvb": self.dvb.state(),
+        }
+
+    def dab_scan(self, channels: list[str] | None = None) -> dict:
+        if not self.dab.tool():
+            raise ApiError("welle-cli wurde nicht gefunden. Bitte welle.io installieren "
+                           "(bzw. den Pfad in den Einstellungen angeben).", 404)
+        self.dab.scan(channels)
+        return self.antenna_state()
+
+    def dab_play(self, channel: str, sid: str) -> dict:
+        try:
+            return {"url": self.dab.play_url(channel, sid)}
+        except RuntimeError as exc:
+            raise ApiError(str(exc), 409) from exc
+
+    def dvb_scan(self, country: str) -> dict:
+        try:
+            self.dvb.scan(country or self.settings.get("dvb_country") or "DE")
+        except RuntimeError as exc:
+            raise ApiError(str(exc), 404) from exc
+        return self.antenna_state()
+
+    def dvb_import(self, path: str) -> dict:
+        try:
+            self.dvb.import_conf(path)
+        except (OSError, ValueError) as exc:
+            raise ApiError(f"Kanalliste konnte nicht gelesen werden: {exc}") from exc
+        return self.antenna_state()
+
+    def dvb_network(self, kind: str, address: str) -> dict:
+        try:
+            self.dvb.add_network(kind, address)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ApiError(f"Tuner nicht erreichbar: {exc}", 502) from exc
+        for src in self.dvb.sources:      # Programmführer von Tvheadend übernehmen
+            if src.get("epg") and src["epg"] not in self.epg_playlist_urls:
+                self.epg_playlist_urls.append(src["epg"])
+        return self.antenna_state()
+
+    def dvb_remove(self, key: str) -> dict:
+        self.dvb.remove_source(key)
+        return self.antenna_state()
+
     # ------------------------------------------------------------------ Videoportale & Mediatheken
 
     def online_portals(self) -> dict:
-        return {"portals": online.PORTALS, "available": online.available()}
+        return {"portals": online.PORTALS, "available": online.available(),
+                "search_sources": online_search.SOURCES}
+
+    def online_search(self, query: str, sources: list[str] | None = None) -> dict:
+        return online_search.search(query, sources)
 
     def online_check(self, url: str) -> dict:
         return {"supported": online.supported_site(url)}
@@ -484,6 +542,7 @@ class Api:
         return info
 
     def shutdown(self) -> None:
+        self.dab.stop()
         self.recorder.stop_all()
         self.sessions.stop_all()
         self.rip_cancel()

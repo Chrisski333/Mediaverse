@@ -96,7 +96,9 @@ class VideoEngine {
     this.info = null;
     this.aid = null;
     this.sid = null;
-    this.tried = new Set();      // bereits versuchte Wege: hls, direct, transcode
+    this.tried = new Set();      // bereits versuchte Wege: hls, direct, transcode, encode
+    this.forceEncode = false;
+    this.remuxed = false;
     this.lastError = '';
     this.failed = false;
     this.status('Wird geöffnet …');
@@ -161,6 +163,8 @@ class VideoEngine {
       ways.push('direct');
     }
     ways.push('transcode');
+    // Umgepacktes H.264 konnte der Browser nicht abspielen → vollständig neu kodieren
+    if (this.tried.has('transcode') && this.remuxed) ways.push('encode');
     const next = ways.find((w) => !this.tried.has(w));
     const pos = this.info?.duration ? this.position() : 0;     // Live-Streams beginnen neu
     if (this.hls) { this.hls.destroy(); this.hls = null; }
@@ -172,7 +176,7 @@ class VideoEngine {
     this.tried.add(next);
     if (next === 'hls') this.playHls(this.url);
     else if (next === 'direct') this.playDirect(remote ? this.url : api.mediaUrl(this.url), pos);
-    else this.transcode(pos).catch((e) => this.fallback(e.message));
+    else this.transcode(pos, next === 'encode').catch((e) => this.fallback(e.message));
   }
 
   playDirect(src, start = 0) {
@@ -195,7 +199,7 @@ class VideoEngine {
     hls.on(window.Hls.Events.BUFFER_CODECS, (_e, data) => {
       // hls.js überspringt Videoformate, die es nicht kennt (z. B. MPEG-2), und spielt dann nur den Ton.
       // Bei TV-Sendern und Videos stattdessen über das Backend umwandeln.
-      if (this.hls === hls && !data.video && ['tv', 'video'].includes(this.player.current?.kind)) {
+      if (this.hls === hls && !data.video && !data.audiovideo && ['tv', 'video'].includes(this.player.current?.kind)) {
         // Kein Bild: entweder ein Videoformat, das hls.js nicht kennt (z. B. MPEG-2) → umwandeln,
         // oder ein reiner Radiostream → als Radio abspielen. libmpv entscheidet.
         const id = this.loadId;
@@ -212,15 +216,17 @@ class VideoEngine {
     this.el.play().catch(() => {});
   }
 
-  async transcode(start = 0) {
+  async transcode(start = 0, encode = this.forceEncode) {
     const item = this.player.current;
     if (!item) return;
     this.status('Video wird vorbereitet …');
     const res = await api.post('/api/video/session', {
       url: this.url || item.url, options: item.options || {}, start: start || 0, aid: this.aid, sid: this.sid,
       kind: item.kind, video_codec: this.info?.video_codec || this.extra?.video_codec || null,
-      audio_url: this.extra?.audio_url || null, headers: this.extra?.headers || {},
+      audio_url: this.extra?.audio_url || null, headers: this.extra?.headers || {}, encode: !!encode,
     });
+    this.forceEncode = !!encode;
+    this.remuxed = !encode && (this.info?.video_codec || this.extra?.video_codec) === 'h264';
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     this.mode = 'transcode';
     this.offset = start || 0;
@@ -438,7 +444,7 @@ export class Player extends EventTarget {
   async loadCurrent(start = 0) {
     const item = this.current;
     if (!item) return;
-    if (item.online) {
+    if (item.online && !item.direct_stream) {
       // Videoportale/Mediatheken: Stream-Adressen laufen ab → bei jeder Wiedergabe neu ermitteln
       this.emit('current', item);
       this.video.status('Wird aus dem Portal geladen …');

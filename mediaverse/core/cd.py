@@ -25,7 +25,7 @@ LEAD_IN = 150             # 2 Sekunden Pre-Gap vor dem ersten Track
 DATA_TRACK_GAP = 11400    # Abstand Audio-Session → Daten-Session (Enhanced CD)
 
 # Bitte bei Weitergabe ggf. eine Kontakt-URL ergänzen (MusicBrainz-Richtlinie).
-MB_USER_AGENT = f"MediaversePlayer/{__version__} ( mediaverse-player )"
+MB_USER_AGENT = f"Mediaverse/{__version__} ( https://github.com/Chrisski333/Mediaverse )"
 
 
 @dataclass

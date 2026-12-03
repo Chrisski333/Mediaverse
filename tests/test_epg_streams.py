@@ -183,3 +183,17 @@ def test_radio_stations_in_tv_lists_are_recognised():
             '#EXTINF:-1,Das Erste\nhttps://daserste.akamaized.net/master.m3u8\n')
     st = streams.stations_from_m3u(text, "tv")
     assert [(s.name, s.kind, "Radio" in s.tags) for s in st] == [("Today FM", "radio", True), ("Das Erste", "tv", False)]
+
+
+def test_candidates_only_when_reachable():
+    ok = "https://dash4.antik.sk/live/test_sat_eins_tizen/playlist.m3u8"
+
+    def get(url):
+        if url == ok:
+            return b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8\n"
+        raise OSError("404")
+
+    found = streams.probe_candidates("de", [streams.Station("SAT.1 Gold", "u", "tv")], get=get)
+    assert [(s.name, s.url, s.epg_id) for s in found] == [("SAT.1", ok, "SAT1.de@SD")]
+    assert streams.probe_candidates("de", [streams.Station("Sat.1 (720p)", "u", "tv")], get=get) == []
+    assert streams.probe_candidates("de", [], get=lambda u: (_ for _ in ()).throw(OSError())) == []

@@ -87,13 +87,31 @@ def test_output_without_video_track_is_rejected():
     assert gate(head) and gate(b"moof") and bytes(out) == head + b"moof"
 
 
-def test_remote_h264_stream_is_only_remuxed(media, monkeypatch):
+def test_known_h264_stream_is_only_remuxed(media, monkeypatch):
     path, base = media
     used = []
     real = video._run_ffmpeg
     monkeypatch.setattr(video, "_run_ffmpeg", lambda cmd, *a: used.append(cmd) or real(cmd, *a))
-    assert run({"url": f"{base}/h264.mp4"}, path) == [("audio", "aac"), ("video", "h264")]
+    assert run({"url": f"{base}/h264.mp4", "video_codec": "h264"}, path) == [("audio", "aac"), ("video", "h264")]
     assert used and "copy" in used[0]          # Bild unverändert übernommen
+
+
+def test_unknown_codec_and_forced_encoding_use_libmpv(media, monkeypatch):
+    """Ohne bekanntes Videoformat (TV nach hls.js-Fehler) bzw. mit ``encode`` wird umgewandelt."""
+    path, base = media
+    used = []
+    real = video._run_ffmpeg
+    monkeypatch.setattr(video, "_run_ffmpeg", lambda cmd, *a: used.append(cmd) or real(cmd, *a))
+    for spec in ({"url": f"{base}/h264.mp4"}, {"url": f"{base}/h264.mp4", "video_codec": "h264", "encode": True}):
+        assert run(spec, path) == [("audio", "aac"), ("video", "h264")]
+    assert used == []
+
+
+def test_empty_encoder_list_still_tries_libx264(media, monkeypatch):
+    path, _ = media
+    monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset())
+    monkeypatch.setattr(video, "ffmpeg_encoders", lambda: frozenset())
+    assert run({"url": str(path / "alt.mkv")}, path) == [("audio", "aac"), ("video", "h264")]
 
 
 def test_error_message_names_the_causes(media):

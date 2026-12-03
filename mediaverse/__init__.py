@@ -1,5 +1,5 @@
-"""Mediaverse Player – plattformübergreifender Media-Player."""
+"""Mediaverse – plattformübergreifender Media-Player."""
 
-__version__ = "0.4.1"
-APP_NAME = "Mediaverse Player"
+__version__ = "0.5.0"
+APP_NAME = "Mediaverse"
 APP_ID = "Mediaverse"

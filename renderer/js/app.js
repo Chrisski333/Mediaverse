@@ -10,6 +10,7 @@ import { AlbumsPage, ArtistsPage, PlaylistPage, SongsPage, VideosPage } from './
 import { NowPlayingPage } from './pages/nowplaying.js';
 import { RadioPage, TvPage } from './pages/streams.js';
 import { OnlinePage } from './pages/online.js';
+import { AntennaPage } from './pages/antenna.js';
 import { $, debounce, esc, formatDuration, h } from './util.js';
 
 const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
@@ -25,6 +26,7 @@ const NAV = [
   { page: 'videos', label: 'Videos', icon: 'video' },
   { section: 'Geräte' },
   { page: 'disc', label: 'Disc-Laufwerk', icon: 'disc', id: 'nav-disc' },
+  { page: 'antenna', label: 'DAB+ & DVB-T2', icon: 'antenna' },
   { section: 'Internet' },
   { page: 'radio', label: 'Radio', icon: 'radio' },
   { page: 'tv', label: 'Fernsehen', icon: 'tv' },
@@ -56,6 +58,7 @@ class App {
       radio: new RadioPage(ctx),
       tv: new TvPage(ctx),
       online: new OnlinePage(ctx),
+      antenna: new AntennaPage(ctx),
     };
     const content = $('#content');
     for (const page of Object.values(this.pages)) { page.el.hidden = true; content.appendChild(page.el); }
@@ -63,7 +66,7 @@ class App {
     this.player.addEventListener('error', (e) => toast(e.detail, true));
     this.player.addEventListener('current', (e) => {
       const item = e.detail;
-      document.title = item ? `${item.title || item.display_title} – Mediaverse Player` : 'Mediaverse Player';
+      document.title = item ? `${item.title || item.display_title} – Mediaverse` : 'Mediaverse';
       if (item && this.player.isVideo && this.currentPage !== 'now') this.showPage('now');
     });
     this.buildNav();
@@ -482,9 +485,9 @@ class App {
   async about() {
     const info = await window.native.appInfo();
     modal({
-      title: 'Über Mediaverse Player',
+      title: 'Über Mediaverse',
       body: h(`<div><img src="img/icon-256.png" alt="" width="96" height="96" style="float:left;margin:0 16px 8px 0">
-        <p><b>Mediaverse Player ${esc(info.version)}</b><br>Media-Player für Windows, macOS und Linux.</p>
+        <p><b>Mediaverse ${esc(info.version)}</b><br>Media-Player für Windows, macOS und Linux.</p>
         <p class="hint">Oberfläche: Electron ${esc(info.electron)} (Chromium ${esc(info.chrome)}) · Wiedergabe: libmpv ·
         Backend: Python ${esc(this.state.version)}<br>CD-Daten: MusicBrainz · Radio: radio-browser.info · TV: iptv-org</p></div>`),
       buttons: [{ label: 'OK', primary: true }],
@@ -495,6 +498,6 @@ class App {
 const app = new App();
 window.addEventListener('DOMContentLoaded', () => {
   app.start().catch((err) => {
-    document.body.innerHTML = `<div class="empty"><h2>Mediaverse Player konnte nicht starten</h2><p>${esc(err.message)}</p></div>`;
+    document.body.innerHTML = `<div class="empty"><h2>Mediaverse konnte nicht starten</h2><p>${esc(err.message)}</p></div>`;
   });
 });

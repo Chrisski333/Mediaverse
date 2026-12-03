@@ -2,6 +2,7 @@ import pytest
 
 from mediaverse.core.cd import CdInfo, CdTrack
 from mediaverse.core.mpv_backend import load_mpv
+from mediaverse.core import ripper
 from mediaverse.core.ripper import FORMATS, rip_track
 
 pytestmark = pytest.mark.skipif(load_mpv() is None, reason="libmpv nicht installiert")
@@ -84,5 +85,11 @@ def test_ripped_files_contain_all_metadata(tmp_path, make_audio, fmt):
         assert mutagen.File(str(target)).tags.version[:2] == (2, 3)   # für Windows lesbar
     if fmt == "wav":
         raw = target.read_bytes()
-        assert raw.index(b"LIST") < raw.index(b"data")                 # RIFF-INFO vor den Audiodaten
+        # Windows-Explorer: RIFF-INFO hinter den Audiodaten, Texte in Windows-1252, ID3 dahinter
+        assert raw.index(b"data") < raw.index(b"LIST") < raw.index(b"id3 ")
+        assert b"INAM" in raw and raw.count(b"RIFF") == 1
         assert mutagen.File(str(target)).info.length > 1.5             # Datei bleibt gültig
+
+
+def test_wav_info_text_is_windows_1252():
+    assert ripper._ansi("Über Ängste – „ok“ € 𝄞 Øresund ŁódŹ") == "Über Ängste – „ok“ € ? Øresund ?ódZ".encode("cp1252")
