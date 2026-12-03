@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mediaverse import __version__
+from mediaverse.core import net
 from mediaverse.core.discs import Drive
 
 SECTORS_PER_SECOND = 75
@@ -242,7 +243,7 @@ def read_toc(drive: Drive) -> CdInfo:
 def _mb_get(path: str, params: dict) -> dict:
     url = f"https://musicbrainz.org/ws/2/{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": MB_USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with net.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read())
 
 
@@ -296,7 +297,7 @@ def lookup_musicbrainz(info: CdInfo) -> bool:
 def download_cover(url: str, target: Path) -> Path | None:
     try:
         req = urllib.request.Request(url, headers={"User-Agent": MB_USER_AGENT})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with net.urlopen(req, timeout=20) as resp:
             target.write_bytes(resp.read())
         return target
     except Exception:

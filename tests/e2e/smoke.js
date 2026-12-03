@@ -45,6 +45,14 @@ function makeMedia(dir) {
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '50', '-c:a', 'aac', '-shortest',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'live.m3u8')]);
   ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=600:duration=60', '-ac', '2', '-b:a', '128k', path.join(hls, 'radio.mp3')]);
+  // Testseiten wie in einer Mediathek: Video bzw. Podcast eingebettet
+  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=20:r=25', '-f', 'lavfi', '-i', 'sine=frequency=520:duration=20',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(hls, 'sendung.mp4')]);
+  ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=30', '-c:a', 'libmp3lame', path.join(hls, 'folge.mp3')]);
+  fs.writeFileSync(path.join(hls, 'sendung.html'), '<html><head><title>Testsendung</title></head><body>'
+    + '<h1>Testsendung</h1><video controls src="sendung.mp4"></video></body></html>');
+  fs.writeFileSync(path.join(hls, 'podcast.html'), '<html><head><title>Podcastfolge</title></head><body>'
+    + '<h1>Podcastfolge</h1><audio controls src="folge.mp3"></audio></body></html>');
   // HLS mit MPEG-2-Video und MP2-Ton (wie bei manchen TV-Sendern) – kann Chromium nicht dekodieren
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=30',
     '-c:v', 'mpeg2video', '-b:v', '3M', '-g', '25', '-c:a', 'mp2', '-shortest',
@@ -82,6 +90,7 @@ function makeCd(dir, count = 30) {
 function serve(dir) {
   const http = require('http');
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t', '.mp3': 'audio/mpeg',
+    '.html': 'text/html; charset=utf-8', '.mp4': 'video/mp4',
     '.m3u': 'audio/x-mpegurl', '.xml': 'application/xml' };
   const server = http.createServer((req, res) => {
     let name = path.basename(decodeURIComponent(req.url.split('?')[0]));
@@ -340,6 +349,40 @@ ${base}/cdn/sender-live
     // Spulen in der Umwandlung (neue Quelle) bei offenem Bild-in-Bild-Fenster
     await win.click('#playerbar [data-a="pip"]');
     await win.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 10000 });
+    await win.click('#playerbar [data-a="stop"]');
+
+    console.log('Mediatheken & Videoportale');
+    await nav('online');
+    await win.waitForSelector('.portal-tile');
+    const tiles = await win.$$eval('.portal-tile .portal-name', (els) => els.map((e) => e.textContent));
+    check(tiles.join('|') === 'YouTube|Dailymotion|ARD Mediathek|ARD Sounds|ZDF Mediathek|ORF ON|NPO Start',
+      `Kacheln: ${tiles.join(', ')}`);
+    await shot('12a-mediatheken');
+    await win.click('.portal-tile:has-text("ZDF Mediathek")');
+    await win.waitForSelector('.webview-host:not([hidden]) webview');
+    check(await win.$eval('.browser-bar .address', (e) => e.value) === 'https://www.zdf.de/', 'Portal im eingebetteten Browser geöffnet');
+    await win.fill('.browser-bar .address', `${base}/sendung.html`);
+    await win.press('.browser-bar .address', 'Enter');
+    await win.waitForFunction((u) => document.querySelector('.browser-bar .address').value === u, `${base}/sendung.html`, { timeout: 20000 });
+    await win.waitForTimeout(1500);
+    await shot('12b-browser');
+    await win.click('.browser-bar [data-a="play"]');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return /^Testsendung/.test(document.querySelector('.pb-title').textContent) && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 60000 });
+    check(true, 'Video einer Mediatheksseite läuft im Mediaverse-Player');
+    await shot('12c-mediathek-video');
+    await nav('online');
+    await win.fill('.browser-bar .address', `${base}/podcast.html`);
+    await win.press('.browser-bar .address', 'Enter');
+    await win.waitForFunction((u) => document.querySelector('.browser-bar .address').value === u, `${base}/podcast.html`, { timeout: 20000 });
+    await win.click('.browser-bar [data-a="play"]');
+    await win.waitForFunction(() => {
+      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
+      return /^Podcastfolge/.test(document.querySelector('.pb-title').textContent) && m * 60 + sec >= 2;
+    }, null, { timeout: 60000 });
+    check(true, 'Podcast (Audio) einer Mediatheksseite läuft über die Audio-Engine');
     await win.click('#playerbar [data-a="stop"]');
     server.close();
 

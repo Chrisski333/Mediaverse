@@ -9,6 +9,7 @@ import { DiscPage } from './pages/disc.js';
 import { AlbumsPage, ArtistsPage, PlaylistPage, SongsPage, VideosPage } from './pages/library.js';
 import { NowPlayingPage } from './pages/nowplaying.js';
 import { RadioPage, TvPage } from './pages/streams.js';
+import { OnlinePage } from './pages/online.js';
 import { $, debounce, esc, formatDuration, h } from './util.js';
 
 const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
@@ -27,6 +28,7 @@ const NAV = [
   { section: 'Internet' },
   { page: 'radio', label: 'Radio', icon: 'radio' },
   { page: 'tv', label: 'Fernsehen', icon: 'tv' },
+  { page: 'online', label: 'Mediatheken & Portale', icon: 'video' },
   { section: 'Wiedergabelisten' },
 ];
 
@@ -53,6 +55,7 @@ class App {
       disc: new DiscPage(ctx),
       radio: new RadioPage(ctx),
       tv: new TvPage(ctx),
+      online: new OnlinePage(ctx),
     };
     const content = $('#content');
     for (const page of Object.values(this.pages)) { page.el.hidden = true; content.appendChild(page.el); }

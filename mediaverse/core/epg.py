@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+from mediaverse.core import net
 from mediaverse.core.streams import USER_AGENT, name_tokens, normalize_name
 
 # Freie XMLTV-Sammlungen der Community (epgshare01). Weitere Quellen lassen sich in den
@@ -113,7 +114,7 @@ def parse_xmltv(data: bytes, now: float | None = None) -> tuple[dict[str, list[s
 
 def _download(url: str, timeout: float = 90) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with net.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 

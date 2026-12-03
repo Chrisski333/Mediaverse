@@ -49,7 +49,12 @@ function startBackend() {
     const token = crypto.randomBytes(24).toString('hex');
     const { cmd, args, cwd } = backendCommand();
     let settled = false;
-    const env = { ...process.env, MEDIAVERSE_TOKEN: token, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' };
+    const env = {
+      ...process.env, MEDIAVERSE_TOKEN: token, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8',
+      // Electron (Node 22) dient yt-dlp als JavaScript-Laufzeit für YouTube. ELECTRON_RUN_AS_NODE wirkt
+      // nur auf Prozesse, die das Backend startet – das Backend selbst ist Python.
+      MEDIAVERSE_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1',
+    };
     try {
       backendProc = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
@@ -148,6 +153,7 @@ function buildMenu() {
         { label: 'Disc', accelerator: 'CmdOrCtrl+3', click: cmd('page:disc') },
         { label: 'Radio', accelerator: 'CmdOrCtrl+4', click: cmd('page:radio') },
         { label: 'Fernsehen', accelerator: 'CmdOrCtrl+5', click: cmd('page:tv') },
+        { label: 'Mediatheken & Portale', accelerator: 'CmdOrCtrl+6', click: cmd('page:online') },
         { type: 'separator' },
         { label: 'Vollbild', accelerator: 'F11', click: cmd('fullscreen') },
         { label: 'Suchen', accelerator: 'CmdOrCtrl+F', click: cmd('search') },
@@ -178,6 +184,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       autoplayPolicy: 'no-user-gesture-required',
+      webviewTag: true,          // eingebettete Videoportale und Mediatheken
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
@@ -189,6 +196,27 @@ function createWindow() {
   mainWindow.loadFile(path.join(ROOT, 'renderer', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
 }
+
+// ----------------------------------------------------------------- Eingebettete Webseiten (Mediatheken)
+
+app.on('web-contents-created', (_e, contents) => {
+  // Absichern, bevor ein <webview> angehängt wird: keine Node-Rechte, keine eigenen Preload-Skripte
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    if (!/^https?:\/\//.test(params.src || 'about:blank') && params.src !== 'about:blank') event.preventDefault();
+  });
+  if (contents.getType() === 'webview') {
+    // Links mit target=_blank bzw. Pop-ups in derselben Ansicht öffnen
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) contents.loadURL(url);
+      return { action: 'deny' };
+    });
+    contents.on('will-navigate', (ev, url) => { if (!/^https?:\/\//.test(url)) ev.preventDefault(); });
+  }
+});
 
 // ----------------------------------------------------------------- IPC
 

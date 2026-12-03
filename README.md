@@ -52,6 +52,10 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      in der Wiedergabe und eine Programmübersicht. Standardquellen für DE, AT, CH, UK und IE
      (epgshare01), EPG-Adressen aus M3U-Listen (`x-tvg-url`) und eigene Quellen.
    * Favoriten für Radio- und TV-Sender.
+6. **Mediatheken & Videoportale:** YouTube, Dailymotion, ARD Mediathek, ARD Sounds, ZDF Mediathek,
+   ORF ON und NPO Start werden in der App angezeigt; „In Mediaverse abspielen“ übernimmt die geöffnete
+   Sendung in den eigenen Player (Warteschlange, Bild-in-Bild, Vollbild). Grundlage ist
+   [yt-dlp](https://github.com/yt-dlp/yt-dlp); Electron dient dabei als JavaScript-Laufzeit für YouTube.
 
 Helles und dunkles Erscheinungsbild, standardmäßig wie im System eingestellt:
 
@@ -181,7 +185,7 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
-| Strg/⌘ + 1 … 5 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen |
+| Strg/⌘ + 1 … 6 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale |
 
 Medientasten der Tastatur werden ebenfalls unterstützt. Dateien, Ordner und URLs können beim
 Start übergeben oder ins Fenster gezogen werden.
@@ -205,6 +209,8 @@ Playwright mit Chromium).
 * **Streams:** Senderlisten stammen aus Community-Verzeichnissen. Einzelne Streams können
   zeitweise offline oder geografisch eingeschränkt sein. Radio-Sammlungen werden per Namenssuche
   aufgelöst; Sender, die im Verzeichnis fehlen, erscheinen nicht.
+* **Videoportale und Mediatheken** ändern ihre Seiten regelmäßig; dann muss yt-dlp aktualisiert
+  werden. Inhalte mit Kopierschutz (DRM, z. B. große Teile von NPO Start) lassen sich nicht abspielen.
 * **Sat.1** und andere private Sender bieten keine frei zugänglichen Livestreams an (nur über
   Joyn mit Anmeldung und Kopierschutz). Mitschnitte sind nur für den privaten Gebrauch gestattet.
 * **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.

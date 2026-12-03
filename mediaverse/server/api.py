@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from mediaverse import APP_NAME, __version__
-from mediaverse.core import cdreader, discs, epg, streams
+from mediaverse.core import cdreader, discs, epg, online, streams
 from mediaverse.core.epg import EpgStore
 from mediaverse.core.cd import CdInfo, apply_release, download_cover, lookup_musicbrainz, read_toc
 from mediaverse.core.discs import Drive
@@ -450,6 +450,20 @@ class Api:
             return self.recorder.stop(job_id)
         except KeyError as exc:
             raise ApiError("Unbekannter Mitschnitt", 404) from exc
+
+    # ------------------------------------------------------------------ Videoportale & Mediatheken
+
+    def online_portals(self) -> dict:
+        return {"portals": online.PORTALS, "available": online.available()}
+
+    def online_check(self, url: str) -> dict:
+        return {"supported": online.supported_site(url)}
+
+    def online_resolve(self, url: str) -> dict:
+        try:
+            return online.resolve(url)
+        except online.OnlineError as exc:
+            raise ApiError(str(exc), 422) from exc
 
     def resolve_stream(self, url: str) -> dict:
         """Wandelt besondere Sender-Adressen (z. B. srg:urn:…) in abspielbare Adressen um."""

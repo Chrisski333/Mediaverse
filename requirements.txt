@@ -1,2 +1,4 @@
 python-mpv>=1.0.4
 mutagen>=1.46
+certifi>=2024.2.2
+yt-dlp[default]>=2026.11.23

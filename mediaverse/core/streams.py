@@ -10,21 +10,23 @@ import json
 import random
 import re
 import socket
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 
 from mediaverse import APP_NAME, __version__
+from mediaverse.core import net
 from mediaverse.core.playlist_files import parse_m3u
 
 USER_AGENT = f"{APP_NAME.replace(' ', '')}/{__version__}"
 TIMEOUT = 15
 
 RADIO_BROWSER_FALLBACK = [
+    "all.api.radio-browser.info",     # verteilt selbst auf die aktuellen Server
     "de1.api.radio-browser.info",
     "de2.api.radio-browser.info",
     "fi1.api.radio-browser.info",
-    "nl1.api.radio-browser.info",
 ]
 
 IPTV_COUNTRY_URL = "https://iptv-org.github.io/iptv/countries/{code}.m3u"
@@ -83,7 +85,7 @@ class Station:
 
 def _get(url: str, timeout: float = TIMEOUT) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with net.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -92,38 +94,51 @@ def _get(url: str, timeout: float = TIMEOUT) -> bytes:
 class RadioBrowser:
     def __init__(self) -> None:
         self._server: str | None = None
+        self._servers: list[str] = []
+        self._servers_time = 0.0
 
     def servers(self) -> list[str]:
-        try:
-            infos = socket.getaddrinfo("all.api.radio-browser.info", 443, proto=socket.IPPROTO_TCP)
-            names = set()
-            for info in infos:
-                try:
-                    names.add(socket.gethostbyaddr(info[4][0])[0])
-                except OSError:
-                    pass
-            if names:
-                hosts = list(names)
-                random.shuffle(hosts)
-                return hosts + RADIO_BROWSER_FALLBACK
-        except OSError:
+        """Verfügbare API-Server (eine Stunde zwischengespeichert)."""
+        if self._servers and time.time() - self._servers_time < 3600:
+            return list(self._servers)
+        hosts: list[str] = []
+        try:   # 1. offizielle Serverliste
+            data = json.loads(_get("https://all.api.radio-browser.info/json/servers", timeout=8))
+            hosts = [d["name"] for d in data if isinstance(d, dict) and d.get("name")]
+        except Exception:
             pass
-        return list(RADIO_BROWSER_FALLBACK)
+        if not hosts:   # 2. DNS – Namen nur, wenn sie sich auch wieder auflösen lassen (macOS!)
+            try:
+                for info in socket.getaddrinfo("all.api.radio-browser.info", 443, proto=socket.IPPROTO_TCP):
+                    try:
+                        name = socket.gethostbyaddr(info[4][0])[0]
+                        socket.getaddrinfo(name, 443, proto=socket.IPPROTO_TCP)
+                        hosts.append(name)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        hosts = list(dict.fromkeys(hosts))
+        random.shuffle(hosts)
+        self._servers = hosts + [h for h in RADIO_BROWSER_FALLBACK if h not in hosts]
+        self._servers_time = time.time()
+        return list(self._servers)
 
     def _request(self, path: str, params: dict | None = None):
         query = "?" + urllib.parse.urlencode(params) if params else ""
-        candidates = ([self._server] if self._server else []) + self.servers()
-        last_error: Exception | None = None
+        candidates = list(dict.fromkeys(([self._server] if self._server else []) + self.servers()))
+        errors: list[str] = []
         for host in candidates:
             try:
                 data = json.loads(_get(f"https://{host}/json/{path}{query}"))
                 self._server = host
                 return data
             except Exception as exc:  # nächsten Server versuchen
-                last_error = exc
+                errors.append(f"{host}: {getattr(exc, 'reason', exc)}")
                 if host == self._server:
                     self._server = None
-        raise ConnectionError(f"Radio-Browser nicht erreichbar: {last_error}")
+        raise ConnectionError("Radio-Browser nicht erreichbar (" + "; ".join(errors[:3])
+                              + (f" … und {len(errors) - 3} weitere" if len(errors) > 3 else "") + ")")
 
     @staticmethod
     def _to_station(d: dict) -> Station:

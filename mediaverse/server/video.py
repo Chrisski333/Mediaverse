@@ -163,25 +163,48 @@ class TranscodeSessions:
             self._active.pop(sid, None)
 
 
+def _spec_headers(spec: dict) -> dict:
+    """Anfrage-Header aus der Senderliste (Optionen) bzw. von yt-dlp (headers)."""
+    headers = {k.lower(): v for k, v in (spec.get("headers") or {}).items()}
+    opts = spec.get("options") or {}
+    for key, header in (("user-agent", "user-agent"), ("user_agent", "user-agent"), ("referrer", "referer")):
+        if opts.get(key):
+            headers[header] = opts[key]
+    return headers
+
+
 def _ffmpeg_remux_cmd(spec: dict) -> list[str] | None:
-    """Nur Ton umwandeln, H.264-Video unverändert übernehmen (spart viel Rechenzeit)."""
+    """H.264-Video unverändert übernehmen, nur den Ton umwandeln (spart viel Rechenzeit).
+
+    Mit ``audio_url`` (z. B. YouTube: Bild und Ton getrennt) werden beide Quellen zusammengeführt.
+    """
     exe = shutil.which("ffmpeg")
     url = spec["url"]
     if not exe or spec.get("sid") not in (None, "no") or spec.get("video_codec") != "h264":
         return None
-    if any(k in (spec.get("options") or {}) for k in ("user-agent", "user_agent", "referrer")):
-        return None   # besondere Anfrage-Header → libmpv
     if url.startswith(("dvd://", "bd://", "cdda://")):
         return None
-    cmd = [exe, "-nostdin", "-loglevel", "error"]
-    if spec.get("start"):
-        cmd += ["-ss", f"{float(spec['start']):.3f}"]
-    cmd += ["-i", url, "-map", "0:v:0"]
-    aid = spec.get("aid")
-    if aid not in (None, "no", "auto"):
-        cmd += ["-map", f"0:a:{int(aid) - 1}?"]
+    headers = _spec_headers(spec)
+
+    def source(u: str) -> list[str]:
+        args: list[str] = []
+        if u.startswith(("http://", "https://")):
+            args += ["-user_agent", headers.get("user-agent") or STREAM_USER_AGENT]
+            extra = "".join(f"{k.title()}: {v}\r\n" for k, v in headers.items() if k != "user-agent")
+            if extra:
+                args += ["-headers", extra]
+        if spec.get("start"):
+            args += ["-ss", f"{float(spec['start']):.3f}"]
+        return args + ["-i", u]
+
+    cmd = [exe, "-nostdin", "-loglevel", "error"] + source(url)
+    audio_url = spec.get("audio_url")
+    if audio_url:
+        cmd += source(audio_url) + ["-map", "0:v:0", "-map", "1:a:0"]
     else:
-        cmd += ["-map", "0:a:0?"]
+        cmd += ["-map", "0:v:0"]
+        aid = spec.get("aid")
+        cmd += ["-map", f"0:a:{int(aid) - 1}?" if aid not in (None, "no", "auto") else "0:a:0?"]
     cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
             "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
     return cmd
@@ -208,6 +231,16 @@ def _mpv_encode_options(spec: dict, port: int) -> dict:
         if key in ("start", "end"):
             continue
         opts[key.replace("-", "_")] = str(value)
+    headers = _spec_headers(spec)
+    if headers.get("user-agent"):
+        opts["user_agent"] = headers["user-agent"]
+    extra = [f"{k.title()}: {v}" for k, v in headers.items() if k != "user-agent" and "," not in v]
+    if extra:
+        opts["http_header_fields"] = ",".join(extra)
+    if spec.get("audio_url"):
+        # getrennte Tonspur (z. B. YouTube); wird per „change-list … append“ gesetzt, weil die Option
+        # „audio-files“ eine Pfadliste ist, deren Trenner „:“ URLs zerlegen würde
+        opts["_audio_url"] = spec["audio_url"]
     if spec.get("start"):
         opts["start"] = f"{float(spec['start']):.3f}"
     if spec.get("chapter") is not None:
@@ -255,7 +288,11 @@ def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: Trans
     server.listen(1)
     server.settimeout(0.3)
     port = server.getsockname()[1]
-    player = mpv_mod.MPV(**_mpv_encode_options(spec, port))
+    opts = _mpv_encode_options(spec, port)
+    audio_url = opts.pop("_audio_url", None)
+    player = mpv_mod.MPV(**opts)
+    if audio_url:
+        player.command("change-list", "audio-files", "append", audio_url)
     conn: socket.socket | None = None
 
     def stop_mpv() -> None:

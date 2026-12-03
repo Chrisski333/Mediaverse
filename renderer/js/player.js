@@ -5,6 +5,17 @@
 import * as api from './api.js';
 import { shuffled, VIDEO_KINDS } from './util.js';
 
+// Anfrage-Header von yt-dlp als mpv-Optionen
+function headerOptions(stream) {
+  const h = stream?.headers || {};
+  const opts = {};
+  for (const [k, v] of Object.entries(h)) {
+    if (k.toLowerCase() === 'user-agent') opts['user-agent'] = v;
+    else if (k.toLowerCase() === 'referer') opts.referrer = v;
+  }
+  return opts;
+}
+
 class AudioEngine {
   constructor(player) {
     this.player = player;
@@ -24,7 +35,8 @@ class AudioEngine {
   }
 
   async load(item) {
-    const res = await api.post('/api/audio/load', { url: item.url, options: item.options || {} });
+    const url = item.stream?.url || item.url;
+    const res = await api.post('/api/audio/load', { url, options: { ...(item.options || {}), ...headerOptions(item.stream) } });
     this.token = res.token;
   }
 
@@ -88,7 +100,23 @@ class VideoEngine {
     this.lastError = '';
     this.failed = false;
     this.status('Wird geöffnet …');
-    this.url = item.url;
+    this.url = item.stream?.url || item.url;
+    this.extra = item.stream ? {
+      audio_url: item.stream.audio_url || null,
+      headers: item.stream.headers || {},
+      video_codec: /^avc1/.test(item.stream.vcodec || '') ? 'h264' : null,
+    } : {};
+    if (item.stream) {
+      // Videoportal/Mediathek: getrennte Bild-/Tonspur → zusammenführen; sonst HLS bzw. direkt
+      const st = item.stream;
+      const browserCodecs = /^(avc1|vp0?9|av01)/.test(st.vcodec || '') && /^(mp4a|opus|vorbis|none)/.test(st.acodec || 'none');
+      if (st.audio_url) { this.tried.add('transcode'); await this.transcode(start); return; }
+      if (/^m3u8/.test(st.protocol || '') || this.isHls(this.url)) {
+        if (VideoEngine.hlsSupported()) { this.tried.add('hls'); this.playHls(this.url); return; }
+      } else if (browserCodecs && ['mp4', 'webm', 'm4v'].includes(st.ext)) {
+        this.tried.add('direct'); this.playDirect(this.url, start); return;
+      }
+    }
     if (item.url.startsWith('srg:')) {
       // SRG-Livestreams (SRF, RTS, RSI): aktuelle Adresse mit Zugangs-Token abrufen
       const res = await api.get('/api/tv/resolve', { url: item.url });
@@ -181,7 +209,8 @@ class VideoEngine {
     this.status('Video wird vorbereitet …');
     const res = await api.post('/api/video/session', {
       url: this.url || item.url, options: item.options || {}, start: start || 0, aid: this.aid, sid: this.sid,
-      kind: item.kind, video_codec: this.info?.video_codec || null,
+      kind: item.kind, video_codec: this.info?.video_codec || this.extra?.video_codec || null,
+      audio_url: this.extra?.audio_url || null, headers: this.extra?.headers || {},
     });
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     this.mode = 'transcode';
@@ -400,6 +429,22 @@ export class Player extends EventTarget {
   async loadCurrent(start = 0) {
     const item = this.current;
     if (!item) return;
+    if (item.online) {
+      // Videoportale/Mediatheken: Stream-Adressen laufen ab → bei jeder Wiedergabe neu ermitteln
+      this.emit('current', item);
+      this.video.status('Wird aus dem Portal geladen …');
+      try {
+        const res = await api.post('/api/online/resolve', { url: item.url });
+        if (this.current !== item) return;
+        Object.assign(item, { stream: res.stream, kind: res.kind, title: item.title || res.title,
+          artist: res.artist || item.artist, album: res.album || item.album, cover: res.cover || item.cover,
+          duration: res.duration, display_title: res.title });
+        item.title = res.title;
+      } catch (err) {
+        if (this.current === item) { this.video.status(null); this.onError(err.message); }
+        return;
+      }
+    }
     const engine = VIDEO_KINDS.has(item.kind) ? this.video : this.audio;
     if (engine !== this.video && this.pipActive) document.exitPictureInPicture().catch(() => {});
     if (this.engine && this.engine !== engine) this.engine.stop();
