@@ -16,6 +16,16 @@ args = sys.argv[1:]
 state = {"channel": args[args.index("-c") + 1]}
 port = int(args[args.index("-w") + 1])
 MP3 = os.environ.get("FAKE_WELLE_MP3", "")
+LOG = os.environ.get("FAKE_WELLE_LOG", "")
+
+
+def trace(text):
+    if LOG:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.monotonic():.2f} {os.getpid()} {text}\n")
+
+
+trace(f"Start {args}")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -23,6 +33,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        trace(f"GET {self.path}")
         if self.path == "/mux.json":
             name, services = ENSEMBLES.get(state["channel"], ("", []))
             data = {"ensemble": {"label": {"label": name}}, "services": [
@@ -52,6 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        trace(f"POST {self.path}")
         if self.path == "/channel":
             state["channel"] = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode().strip()
             self.send_response(200)
@@ -61,4 +73,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+trace(f"lauscht auf {server.server_address}")
+server.serve_forever()

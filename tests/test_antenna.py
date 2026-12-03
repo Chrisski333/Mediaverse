@@ -12,8 +12,10 @@ FAKE = Path(__file__).parent / "fixtures" / "fake_welle_cli.py"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Testskript mit Shebang")
-def test_dab_scan_and_play_with_welle_cli(tmp_path):
+def test_dab_scan_and_play_with_welle_cli(tmp_path, monkeypatch):
     import subprocess
+    trace = tmp_path / "welle.log"
+    monkeypatch.setenv("FAKE_WELLE_LOG", str(trace))
     # das Testskript mit demselben Python starten wie den Test (nicht über die Shebang-Zeile)
     rx = antenna.DabReceiver(tmp_path / "dab.json", lambda k, d="": str(FAKE) if k == "welle_cli_path" else d,
                              popen=lambda cmd, **kw: subprocess.Popen([sys.executable, *cmd], **kw), wait=1.2)
@@ -23,7 +25,7 @@ def test_dab_scan_and_play_with_welle_cli(tmp_path):
     deadline = time.monotonic() + 30
     while rx.scan_state["running"] and time.monotonic() < deadline:
         time.sleep(0.2)
-    assert rx.scan_state["error"] == ""
+    assert rx.scan_state["error"] == "", trace.read_text() if trace.exists() else "kein Protokoll"
     assert [(s["name"], s["channel"], s["sid"]) for s in rx.stations] == [
         ("ANTENNE BAYERN", "11D", "0x1001"), ("Deutschlandfunk", "5C", "0xd210"), ("Dlf Kultur", "5C", "0xd220")]
     assert rx.stations[1]["ensemble"] == "DR Deutschland"
