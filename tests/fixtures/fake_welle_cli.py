@@ -73,6 +73,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # ohne socket.getfqdn(): die Namensauflösung hängt auf manchen macOS-Rechnern lange
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+
+server = Server(("127.0.0.1", port), Handler)
 trace(f"lauscht auf {server.server_address}")
 server.serve_forever()

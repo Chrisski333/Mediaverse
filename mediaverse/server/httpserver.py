@@ -38,6 +38,17 @@ class Server(ThreadingHTTPServer):
         self.cd_reader_factory = cdreader.CdAudioReader   # in Tests austauschbar
         super().__init__(("127.0.0.1", port), Handler)
 
+    def server_bind(self) -> None:
+        # Wie HTTPServer.server_bind, aber ohne socket.getfqdn(): Die Namensauflösung kann auf
+        # manchen Rechnern (v. a. macOS) den Start um viele Sekunden verzögern.
+        if self.allow_reuse_address:
+            import socket
+
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
     @property
     def port(self) -> int:
         return self.server_address[1]
