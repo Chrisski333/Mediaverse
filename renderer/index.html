@@ -2,6 +2,8 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
+  <!-- Only local scripts; media, images and requests may go to any web address (streams,
+       station logos, local backend on 127.0.0.1); frames for the embedded portals. -->
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
                  img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:;
@@ -13,19 +15,21 @@
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+  <!-- Layout skeleton; the content is built by js/app.js -->
   <div id="app">
     <aside id="sidebar">
       <label class="search"><svg class="icon"><use href="#i-search"/></svg>
         <input id="search" type="search" placeholder="Suchen" autocomplete="off" spellcheck="false"></label>
-      <nav id="nav"></nav>
-      <div id="recordings" hidden></div>
+      <nav id="nav"></nav>                          <!-- pages and playlists -->
+      <div id="recordings" hidden></div>            <!-- running recordings -->
       <div id="scan-status" hidden><span id="scan-text"></span><progress id="scan-progress"></progress></div>
     </aside>
-    <main id="content"></main>
+    <main id="content"></main>                      <!-- all pages (only one visible) -->
   </div>
   <footer id="playerbar"></footer>
-  <div id="overlay-root"></div>
+  <div id="overlay-root"></div>                     <!-- context menus and dialogs -->
   <div id="toast" hidden></div>
+  <!-- hls.js is loaded as a classic script and provides window.Hls -->
   <script src="../node_modules/hls.js/dist/hls.min.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>

@@ -1,9 +1,12 @@
-// „Aktuelle Wiedergabe“: großes Cover bzw. Video, Spur-/Kapitelwahl und Warteschlange.
+// "Aktuelle Wiedergabe" (now playing): large cover or the video, track/chapter
+// selection and the queue. The page owns the <video> element of the video engine,
+// so videos are always shown here (also in full screen).
 import { coverHtml, menuButton, showMenu } from '../components.js';
 import { icon } from '../icons.js';
 import { esc, formatDuration, h } from '../util.js';
 import { detailText, fetchNow, showSchedule } from '../epg.js';
 
+// Menu label of an audio/subtitle track: title [language] (codec).
 function trackLabel(t) {
   const bits = [];
   if (t.title) bits.push(t.title);
@@ -49,10 +52,12 @@ export class NowPlayingPage {
     this.queuePanel = this.el.querySelector('.np-queue');
     this.btn = Object.fromEntries([...this.el.querySelectorAll('[data-m]')].map((b) => [b.dataset.m, b]));
 
+    // Toolbar menus; their entries are built when the menu opens
     menuButton(this.btn.titles, () => this.titleMenu());
     menuButton(this.btn.chapters, () => (p.info?.chapters || []).map((c, i) => ({
       label: `${c.title || `Kapitel ${i + 1}`}  (${formatDuration(c.time)})`, action: () => p.selectChapter(i),
     })));
+    // Without explicit selection the first audio track is the active one
     menuButton(this.btn.audio, () => (p.info?.tracks || []).filter((t) => t.type === 'audio').map((t, i) => ({
       label: trackLabel(t), checked: (p.video.aid ?? (i === 0 ? t.id : null)) === t.id, action: () => p.selectAudioTrack(t.id),
     })));
@@ -71,6 +76,7 @@ export class NowPlayingPage {
       e.currentTarget.classList.toggle('on', !this.queuePanel.hidden);
     });
     this.el.querySelector('[data-a="clear"]').addEventListener('click', () => p.clearQueue());
+    // Programme guide line for stations, refreshed every minute
     this.epgBtn = this.el.querySelector('[data-a="epg"]');
     this.epgLine = this.el.querySelector('.np-epg');
     this.epgBtn.addEventListener('click', () => {
@@ -85,6 +91,7 @@ export class NowPlayingPage {
       this.pipBtn.classList.toggle('on', e.detail);
       this.videoView.classList.toggle('pip-active', e.detail);
     });
+    // Queue: double click plays, click/Ctrl+click selects, right click opens a menu
     this.queueEl.addEventListener('dblclick', (e) => {
       const it = e.target.closest('.queue-item');
       if (it) p.jumpTo(Number(it.dataset.i));
@@ -109,6 +116,7 @@ export class NowPlayingPage {
         { label: 'Aus Warteschlange entfernen', action: () => p.removeFromQueue(rows) },
       ], e.clientX, e.clientY);
     });
+    // Like common players: click = play/pause, double click = full screen
     p.video.el.addEventListener('dblclick', () => ctx.toggleFullscreen());
     p.video.el.addEventListener('click', () => p.playPause());
 
@@ -117,6 +125,7 @@ export class NowPlayingPage {
     p.addEventListener('info', () => this.updateButtons());
     p.addEventListener('title', (e) => this.onMediaTitle(e.detail));
     p.addEventListener('speed', (e) => { this.btn.speed.querySelector('span').textContent = `Tempo ${e.detail.toLocaleString('de')}×`; });
+    // Status text with spinner over the video ("Wird geöffnet …" etc.)
     p.addEventListener('video-status', (e) => {
       this.videoMsg.hidden = !e.detail;
       this.videoMsg.querySelector('.msg-text').textContent = e.detail || '';
@@ -125,9 +134,9 @@ export class NowPlayingPage {
     this.renderQueue();
   }
 
-  onShow() { return Promise.resolve(); }
+  onShow() { return Promise.resolve(); }   // everything is updated by player events
 
-  // Aktuelle und nächste Sendung bei TV- und Radiosendern
+  // Current and next programme for TV and radio stations
   async updateEpg() {
     const item = this.player.current;
     const isStation = item && ['tv', 'radio'].includes(item.kind);
@@ -149,6 +158,7 @@ export class NowPlayingPage {
     }
   }
 
+  // Menu of the titles of a DVD/Blu-ray with their lengths; the current title is checked.
   titleMenu() {
     const info = this.player.info || {};
     const lengths = Object.fromEntries((info.disc_title_list || []).map((t) => [t.id, t.length]));
@@ -160,6 +170,7 @@ export class NowPlayingPage {
     }));
   }
 
+  // Switches between video and cover view and shows title/artist/album.
   renderCurrent() {
     const item = this.player.current;
     const video = this.player.isVideo && !!item;
@@ -172,6 +183,7 @@ export class NowPlayingPage {
     this.updateButtons();
   }
 
+  // Stream metadata (song currently on the radio) replaces the artist line.
   onMediaTitle(title) {
     const item = this.player.current;
     if (item && ['radio', 'stream'].includes(item.kind) && title && title !== item.title) {
@@ -179,6 +191,7 @@ export class NowPlayingPage {
     }
   }
 
+  // Renders the queue (the current item is marked and scrolled into view).
   renderQueue() {
     const p = this.player;
     this.queueEl.innerHTML = p.queue.map((item, i) => `
@@ -189,6 +202,7 @@ export class NowPlayingPage {
     this.queueEl.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
   }
 
+  // Toolbar buttons are only shown when they have something to offer.
   updateButtons() {
     const info = this.player.info;
     const video = this.player.isVideo;

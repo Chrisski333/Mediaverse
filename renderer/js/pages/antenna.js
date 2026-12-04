@@ -1,13 +1,18 @@
-// Empfang über Antenne: DAB+ (über welle-cli) und DVB-T2 (USB-Tuner unter Linux, HDHomeRun, Tvheadend).
+// Reception via antenna: DAB+ (via welle-cli) and DVB-T2 (USB tuner on Linux, HDHomeRun, Tvheadend).
+//
+// The page has two tabs. All data (tools found, scan state, stations, network
+// tuners) comes from /api/antenna and is re-rendered as a whole after each change.
 import * as api from '../api.js';
 import { pageHeader, toast } from '../components.js';
 import { icon } from '../icons.js';
 import { esc, h } from '../util.js';
 
+// Countries offered for the DVB-T2 scan (w_scan2 country codes → German names)
 const DVB_COUNTRIES = { DE: 'Deutschland', AT: 'Österreich', CH: 'Schweiz', NL: 'Niederlande', BE: 'Belgien',
   LU: 'Luxemburg', FR: 'Frankreich', IT: 'Italien', DK: 'Dänemark', PL: 'Polen', CZ: 'Tschechien',
   GB: 'Vereinigtes Königreich', IE: 'Irland' };
 
+// Installation hint for welle-cli per platform (process.platform values)
 const WELLE_HINT = {
   linux: 'Installation z. B. mit <code>sudo apt install welle.io</code> (enthält welle-cli).',
   darwin: 'welle.io von <b>welle.io</b> herunterladen und in den Ordner „Programme“ legen – oder welle-cli selbst übersetzen.',
@@ -17,8 +22,8 @@ const WELLE_HINT = {
 export class AntennaPage {
   constructor(ctx) {
     this.ctx = ctx;
-    this.tab = 'dab';
-    this.data = null;
+    this.tab = 'dab';         // dab | dvb
+    this.data = null;         // last answer of /api/antenna
     this.el = h('<section class="page antenna-page"></section>');
     this.header = pageHeader('DAB+ & DVB-T2', 'Digitalradio und Fernsehen über Antenne mit USB-Stick oder Netzwerk-Tuner');
     this.tabsRow = h(`<div class="tabs"><button class="tab active" data-t="dab">DAB+ Radio</button>
@@ -37,7 +42,7 @@ export class AntennaPage {
       const row = e.target.closest('.station-row');
       if (row && !e.target.closest('button')) this.playRow(row);
     });
-    // welle-cli beenden, wenn etwas anderes als DAB+ abgespielt wird; Begleittext (DLS) aktualisieren
+    // Stop welle-cli when something other than DAB+ is played; refresh the accompanying text (DLS)
     ctx.player.addEventListener('current', (e) => {
       const item = e.detail;
       clearInterval(this.dlsTimer);
@@ -52,6 +57,7 @@ export class AntennaPage {
 
   async onShow() { await this.refresh(); }
 
+  // Loads the antenna state; polls every second while a scan is running.
   async refresh() {
     try {
       this.data = await api.get('/api/antenna');
@@ -63,6 +69,7 @@ export class AntennaPage {
     }
   }
 
+  // Renders the active tab (keeping the scroll position).
   render() {
     if (!this.data) return;
     const scroll = this.body.scrollTop;
@@ -71,6 +78,7 @@ export class AntennaPage {
   }
 
   // ------------------------------------------------------------------ DAB+
+  // Setup (welle-cli path, input, scan) and the list of DAB+ stations.
   renderDab() {
     const d = this.data.dab;
     const st = this.ctx.state.settings;
@@ -103,6 +111,8 @@ export class AntennaPage {
   }
 
   // ------------------------------------------------------------------ DVB-T2
+  // USB tuner (Linux only), network tuners and the list of DVB-T2 stations.
+  // Encrypted stations (e.g. freenet TV) are hidden unless the user asks for them.
   renderDvb() {
     const d = this.data.dvb;
     const st = this.ctx.state.settings;
@@ -142,6 +152,7 @@ export class AntennaPage {
       })), 'dvb') : '<p class="hint antenna-empty">Noch keine DVB-T2-Sender.</p>'}`;
   }
 
+  // Station list; `kind` (dab|dvb) tells playRow() which list `data-i` refers to.
   rows(list, kind) {
     return `<div class="station-list">${list.map((s) => `
       <div class="station-row result-row" data-kind="${kind}" data-i="${s.i}">
@@ -151,7 +162,8 @@ export class AntennaPage {
       </div>`).join('')}</div>`;
   }
 
-  // ------------------------------------------------------------------ Aktionen
+  // ------------------------------------------------------------------ actions
+  // Click handler for all buttons of the page (event delegation via data-a).
   async onClick(e) {
     const btn = e.target.closest('[data-a]');
     if (!btn) return;
@@ -189,6 +201,7 @@ export class AntennaPage {
     }
   }
 
+  // Saves all inputs marked with data-setting and reloads the antenna state.
   async saveSettings() {
     const values = {};
     this.body.querySelectorAll('[data-setting]').forEach((i) => { values[i.dataset.setting] = i.value.trim(); });
@@ -199,6 +212,8 @@ export class AntennaPage {
     this.render();
   }
 
+  // Plays a station: DAB+ starts welle-cli in the backend first, which then serves
+  // the station as an HTTP stream; DVB-T2 stations have a stream URL of their own.
   async playRow(row) {
     if (!row) return;
     const i = +row.dataset.i;
@@ -216,6 +231,7 @@ export class AntennaPage {
     }
   }
 
+  // Polls the DAB+ accompanying text (song title etc.) and shows it as artist.
   async updateDls(item) {
     if (this.ctx.player.current !== item) return;
     try {
@@ -224,6 +240,6 @@ export class AntennaPage {
         item.artist = text;
         this.ctx.player.emit('current', item);
       }
-    } catch (_) { /* egal */ }
+    } catch (_) { /* not important: try again with the next poll */ }
   }
 }

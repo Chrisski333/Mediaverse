@@ -1,9 +1,14 @@
-// Einstellungsdialog.
+// Settings dialog.
+//
+// One dialog with tabs (library folders, appearance, CD ripping, programme guide,
+// recordings). Form fields are bound to setting keys via data-k attributes; on
+// "Übernehmen" (apply) all values are collected and sent to the backend at once.
 import * as api from './api.js';
 import { modal } from './components.js';
 import { icon } from './icons.js';
 import { esc, h } from './util.js';
 
+// Opens the dialog; `ctx` is the page context of app.js (state, applyTheme, refreshLibrary).
 export async function openSettings(ctx) {
   const st = ctx.state;
   const s = st.settings;
@@ -54,6 +59,7 @@ export async function openSettings(ctx) {
       <label class="check"><input type="checkbox" data-k="rip_add_to_library">Gerippte Titel zur Mediathek hinzufügen</label>
       <label class="check"><input type="checkbox" data-k="rip_eject_when_done">CD nach dem Rippen auswerfen</label>
     </div></div>`);
+  // Library folder list with single selection (for "Entfernen" = remove)
   const list = body.querySelector('.folder-list');
   let selected = -1;
   const renderFolders = () => {
@@ -62,12 +68,14 @@ export async function openSettings(ctx) {
   };
   renderFolders();
   list.addEventListener('click', (e) => { const it = e.target.closest('[data-i]'); if (it) { selected = Number(it.dataset.i); renderFolders(); } });
+  // Fill the form fields from the current settings (lists as one entry per line)
   for (const el of body.querySelectorAll('[data-k]')) {
     const v = s[el.dataset.k];
     if (el.type === 'checkbox') el.checked = !!v;
     else if (Array.isArray(v)) el.value = v.join('\n');
     else el.value = v ?? '';
   }
+  // Tab switching (data-t) and buttons (data-a)
   body.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-t]')?.dataset.t;
     if (t) {
@@ -96,6 +104,7 @@ export async function openSettings(ctx) {
     title: 'Einstellungen', body, large: true,
     buttons: [{ label: 'Abbrechen', value: null }, {
       label: 'Übernehmen', primary: true,
+      // Collect all fields; EPG sources: only http(s) addresses, separated by whitespace
       collect: (b) => {
         const values = { library_folders: folders };
         for (const el of b.querySelectorAll('[data-k]')) {
@@ -107,7 +116,9 @@ export async function openSettings(ctx) {
       },
     }],
   });
-  if (!result) return;
+  if (!result) return;   // cancelled
+  // The backend answers with the complete new state (removed folders are pruned,
+  // new ones are scanned in the background)
   const newState = await api.post('/api/settings', { values: result });
   Object.assign(ctx.state, newState);
   ctx.applyTheme();

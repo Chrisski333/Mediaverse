@@ -1,5 +1,13 @@
-// Electron-Hauptprozess: startet das Python-Backend, öffnet das Fenster und stellt
-// native Funktionen (Dateidialoge, Menü, Medientasten) für die Oberfläche bereit.
+// Electron main process: starts the Python backend, opens the window and provides
+// native functions (file dialogs, menu, media keys) to the user interface.
+//
+// Overview:
+//   * Backend    – spawns `python -m mediaverse.server` (or the bundled PyInstaller
+//                  executable) and waits for its "MEDIAVERSE_READY {port, token}" line.
+//   * Window     – a single BrowserWindow showing renderer/index.html (sandboxed,
+//                  context isolation; the renderer talks to the backend over HTTP).
+//   * Webviews   – embedded video portals are locked down before they are attached.
+//   * IPC        – small set of handlers exposed through preload.js (dialogs, shell …).
 'use strict';
 
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, globalShortcut, nativeTheme } = require('electron');
@@ -9,11 +17,15 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 
-const ROOT = path.join(__dirname, '..');
-let backend = null;          // { port, token }
-let backendProc = null;
+const ROOT = path.join(__dirname, '..');   // project root (app.asar root when packaged)
+let backend = null;          // { port, token } once the backend is ready
+let backendProc = null;      // child process of the backend
 let mainWindow = null;
-// Zu öffnende Dateien/URLs aus der Befehlszeile (ohne Programm- und App-Pfad sowie Schalter)
+// Folder of the last file dialog. Since Electron 43 dialogs without defaultPath open in
+// the Downloads folder instead of the last used folder, so the app remembers it itself.
+let lastDialogDir = null;
+
+// Files/URLs to open from the command line (without program and app path and switches)
 function pathsFromArgv(argv, cwd = process.cwd()) {
   const appPath = path.resolve(app.getAppPath());
   return argv.slice(1).filter((a) => {
@@ -23,14 +35,22 @@ function pathsFromArgv(argv, cwd = process.cwd()) {
     return full !== appPath && full !== path.resolve(ROOT) && fs.existsSync(full);
   }).map((a) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? a : path.resolve(cwd, a)));
 }
+// Paths passed at startup; the renderer fetches them once it is ready
 let pendingPaths = pathsFromArgv(process.argv);
 
-if (!app.requestSingleInstanceLock()) {
+// Only one instance: a second start passes its files to the running instance
+// ('second-instance' below) and exits. app.quit() does not stop the startup
+// immediately, so the result is also checked in whenReady() – earlier versions
+// still started a second backend there before quitting.
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
   app.quit();
 }
 
-// ----------------------------------------------------------------- Backend
+// ----------------------------------------------------------------- backend
 
+// How to start the backend: explicit command (tests), bundled executable, or the
+// Python module from the source checkout (development).
 function backendCommand() {
   if (process.env.MEDIAVERSE_BACKEND) {
     return { cmd: process.env.MEDIAVERSE_BACKEND, args: ['--watch-stdin'], cwd: ROOT };
@@ -44,6 +64,7 @@ function backendCommand() {
   return { cmd: python, args: ['-m', 'mediaverse.server', '--watch-stdin'], cwd: ROOT };
 }
 
+// Starts the backend and resolves with { port, token } when it reports readiness.
 function startBackend() {
   return new Promise((resolve, reject) => {
     const token = crypto.randomBytes(24).toString('hex');
@@ -51,22 +72,23 @@ function startBackend() {
     let settled = false;
     const env = {
       ...process.env, MEDIAVERSE_TOKEN: token, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8',
-      // Electron (Node 22) dient yt-dlp als JavaScript-Laufzeit für YouTube. ELECTRON_RUN_AS_NODE wirkt
-      // nur auf Prozesse, die das Backend startet – das Backend selbst ist Python.
+      // Electron (Node 24) serves yt-dlp as JavaScript runtime for YouTube. ELECTRON_RUN_AS_NODE only
+      // affects processes started by the backend – the backend itself is Python.
       MEDIAVERSE_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1',
     };
     if (process.platform === 'darwin') {
-      // Aus dem Finder gestartete Apps kennen die Homebrew-Pfade nicht (ffmpeg, welle-cli …)
+      // Apps started from the Finder do not know the Homebrew paths (ffmpeg, welle-cli …)
       const extra = ['/opt/homebrew/bin', '/usr/local/bin'].filter((d) => !(env.PATH || '').split(':').includes(d));
       env.PATH = [env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin', ...extra].join(':');
     }
     try {
+      // stdin stays open: the backend exits when it is closed (--watch-stdin), even if we crash
       backendProc = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       reject(err);
       return;
     }
-    const errors = [];
+    const errors = [];   // last stderr chunks, shown if the backend fails
     backendProc.stderr.on('data', (d) => {
       const text = d.toString();
       errors.push(text);
@@ -88,7 +110,7 @@ function startBackend() {
         settled = true;
         reject(new Error(`Backend beendet (Code ${code}).\n${errors.join('').slice(-2000)}`));
       } else if (!app.isQuitting && mainWindow) {
-        mainWindow.webContents.send('backend:died', errors.join('').slice(-2000));
+        mainWindow.webContents.send('backend:died', errors.join('').slice(-2000));   // UI shows an error
       }
     });
     setTimeout(() => {
@@ -97,20 +119,24 @@ function startBackend() {
   });
 }
 
+// Asks the backend to exit (closing stdin) and kills it if it is still running after 1.5 s.
 function stopBackend() {
   if (!backendProc) return;
-  try { backendProc.stdin.end(); } catch (_) { /* bereits beendet */ }
+  try { backendProc.stdin.end(); } catch (_) { /* already ended */ }
   const proc = backendProc;
   backendProc = null;
-  setTimeout(() => { try { proc.kill(); } catch (_) { /* egal */ } }, 1500);
+  setTimeout(() => { try { proc.kill(); } catch (_) { /* already gone */ } }, 1500);
 }
 
-// ----------------------------------------------------------------- Fenster
+// ----------------------------------------------------------------- window
 
+// Sends a message to the renderer if the window still exists.
 function send(channel, ...args) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
 }
 
+// Application menu (German labels). Menu items only send a command name to the
+// renderer, which implements the actual behaviour (see app.js → menuCommand).
 function buildMenu() {
   const cmd = (name) => () => send('menu', name);
   const isMac = process.platform === 'darwin';
@@ -194,23 +220,26 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       autoplayPolicy: 'no-user-gesture-required',
-      webviewTag: true,          // eingebettete Videoportale und Mediatheken
+      webviewTag: true,          // embedded video portals and broadcaster libraries
     },
   });
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => mainWindow.show());   // avoid a white flash
+  // Links that would open a new window go to the system browser instead
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // The app itself never navigates away (e.g. when a file is dropped outside a drop zone)
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault());
   mainWindow.loadFile(path.join(ROOT, 'renderer', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
-// ----------------------------------------------------------------- Eingebettete Webseiten (Mediatheken)
+// ----------------------------------------------------------------- embedded web pages (portals)
 
 app.on('web-contents-created', (_e, contents) => {
-  // Absichern, bevor ein <webview> angehängt wird: keine Node-Rechte, keine eigenen Preload-Skripte
+  // Lock down every <webview> before it is attached: no Node access, no preload scripts,
+  // only http(s) pages
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     delete webPreferences.preload;
     webPreferences.nodeIntegration = false;
@@ -219,7 +248,7 @@ app.on('web-contents-created', (_e, contents) => {
     if (!/^https?:\/\//.test(params.src || 'about:blank') && params.src !== 'about:blank') event.preventDefault();
   });
   if (contents.getType() === 'webview') {
-    // Links mit target=_blank bzw. Pop-ups in derselben Ansicht öffnen
+    // Open links with target=_blank and pop-ups in the same view
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//.test(url)) contents.loadURL(url);
       return { action: 'deny' };
@@ -229,6 +258,11 @@ app.on('web-contents-created', (_e, contents) => {
 });
 
 // ----------------------------------------------------------------- IPC
+
+// Remembers the folder of a path chosen in a dialog (see lastDialogDir).
+function rememberDialogDir(p, isDirectory = false) {
+  if (p) lastDialogDir = isDirectory ? p : path.dirname(p);
+}
 
 ipcMain.handle('backend:info', () => backend);
 ipcMain.handle('app:pending-paths', () => { const p = pendingPaths; pendingPaths = []; return p; });
@@ -240,17 +274,29 @@ ipcMain.handle('dialog:open', async (_e, opts = {}) => {
   if (opts.directory) props.push('openDirectory'); else props.push('openFile');
   if (opts.multiple) props.push('multiSelections');
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: opts.title, defaultPath: opts.defaultPath, properties: props, filters: opts.filters,
+    title: opts.title, defaultPath: opts.defaultPath || lastDialogDir || undefined, properties: props,
+    filters: opts.filters,
   });
-  return result.canceled ? [] : result.filePaths;
+  if (result.canceled) return [];
+  rememberDialogDir(result.filePaths[0], !!opts.directory);
+  return result.filePaths;
 });
 
 ipcMain.handle('dialog:save', async (_e, opts = {}) => {
+  // A bare file name as defaultPath is placed into the last used folder
+  let defaultPath = opts.defaultPath;
+  if (lastDialogDir && (!defaultPath || !path.isAbsolute(defaultPath))) {
+    defaultPath = defaultPath ? path.join(lastDialogDir, defaultPath) : lastDialogDir;
+  }
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: opts.title, defaultPath: opts.defaultPath, filters: opts.filters,
+    title: opts.title, defaultPath, filters: opts.filters,
   });
-  return result.canceled ? null : result.filePath;
+  if (result.canceled) return null;
+  rememberDialogDir(result.filePath);
+  return result.filePath;
 });
+
+// Only existing paths and http(s) URLs are passed to the shell
 
 ipcMain.handle('shell:show-item', (_e, p) => { if (p && fs.existsSync(p)) shell.showItemInFolder(p); });
 ipcMain.handle('shell:open-external', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
@@ -258,20 +304,22 @@ ipcMain.handle('window:set-fullscreen', (_e, on) => { if (mainWindow) mainWindow
 ipcMain.handle('window:is-fullscreen', () => !!(mainWindow && mainWindow.isFullScreen()));
 ipcMain.handle('theme:set', (_e, mode) => { nativeTheme.themeSource = ['dark', 'light'].includes(mode) ? mode : 'system'; });
 
-// ----------------------------------------------------------------- Lebenszyklus
+// ----------------------------------------------------------------- life cycle
 
+// A second start of the app: open its files here and bring the window to the front
 app.on('second-instance', (_e, argv, cwd) => {
   const paths = pathsFromArgv(argv, cwd);
   if (paths.length) send('open-paths', paths);
   if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); }
 });
 
-app.on('open-file', (e, p) => {   // macOS: Dateien auf das Dock-Symbol ziehen
+app.on('open-file', (e, p) => {   // macOS: files dropped onto the Dock icon
   e.preventDefault();
   if (mainWindow) send('open-paths', [p]); else pendingPaths.push(p);
 });
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;   // this is a second instance that is quitting
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(ROOT, 'assets', 'icon.png'));
   buildMenu();
   try {
@@ -286,9 +334,10 @@ app.whenReady().then(async () => {
   createWindow();
   mainWindow.on('enter-full-screen', () => send('window:fullscreen', true));
   mainWindow.on('leave-full-screen', () => send('window:fullscreen', false));
+  // Hardware media keys (work even when the app is in the background)
   for (const [key, name] of [['MediaPlayPause', 'play-pause'], ['MediaNextTrack', 'next'],
     ['MediaPreviousTrack', 'previous'], ['MediaStop', 'stop']]) {
-    try { globalShortcut.register(key, () => send('menu', name)); } catch (_) { /* nicht verfügbar */ }
+    try { globalShortcut.register(key, () => send('menu', name)); } catch (_) { /* not available */ }
   }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

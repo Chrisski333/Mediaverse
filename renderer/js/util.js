@@ -1,20 +1,24 @@
-// Kleine Hilfsfunktionen für DOM und Formatierung.
+// Small helpers for DOM and formatting.
 
+// Escapes text for insertion into HTML (also inside attribute values).
 export function esc(text) {
   return String(text ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 }
 
+// Creates a DOM element from an HTML string (the first element of it).
 export function h(html) {
   const t = document.createElement('template');
   t.innerHTML = html.trim();
   return t.content.firstElementChild;
 }
 
+// Shorthands for querySelector/querySelectorAll (the latter as array).
 export function $(sel, root = document) { return root.querySelector(sel); }
 export function $$(sel, root = document) { return [...root.querySelectorAll(sel)]; }
 
+// Seconds → "3:05" or "1:02:05"; unknown/invalid durations → "–:––".
 export function formatDuration(seconds) {
   if (seconds == null || Number.isNaN(seconds) || seconds < 0 || !Number.isFinite(seconds)) return '–:––';
   const s = Math.floor(seconds);
@@ -24,11 +28,13 @@ export function formatDuration(seconds) {
   return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }
 
+// Calls `fn` only after `ms` milliseconds without further calls (e.g. search while typing).
 export function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
+// Shuffled copy of a list (Fisher–Yates).
 export function shuffled(list) {
   const a = [...list];
   for (let i = a.length - 1; i > 0; i -= 1) {
@@ -38,8 +44,10 @@ export function shuffled(list) {
   return a;
 }
 
+// Placeholder icon per item kind (shown when there is no cover).
 export const KIND_ICON = {
   audio: 'music', video: 'video', dvd: 'disc', bluray: 'disc', cd: 'disc', tv: 'tv', radio: 'radio', stream: 'radio',
 };
 
+// Item kinds played by the video engine (<video> element); all others go to libmpv.
 export const VIDEO_KINDS = new Set(['video', 'tv', 'dvd', 'bluray']);

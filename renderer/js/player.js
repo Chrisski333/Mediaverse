@@ -1,11 +1,15 @@
-// Wiedergabe-Steuerung: Warteschlange, Zufall/Wiederholen und zwei Wiedergabe-Engines.
-//  * AudioEngine – Musik, Audio-CD und Radio über libmpv im Backend (alle Formate, lückenlos)
-//  * VideoEngine – Videos, DVD, Blu-ray und TV im <video>-Element: direkt, per hls.js
-//    oder über die Live-Umwandlung des Backends (fragmentiertes MP4)
+// Playback control: queue, shuffle/repeat and two playback engines.
+//  * AudioEngine – music, audio CD and radio via libmpv in the backend (all formats, gapless)
+//  * VideoEngine – videos, DVD, Blu-ray and TV in the <video> element: directly, via hls.js
+//    or via the backend's live conversion (fragmented MP4)
+//
+// The Player is an EventTarget; the UI listens to its events: current, queue, state,
+// position, duration, volume, mute, info, title, buffering, video-status, error, pip,
+// shuffle, repeat and speed.
 import * as api from './api.js';
 import { shuffled, VIDEO_KINDS } from './util.js';
 
-// Anfrage-Header von yt-dlp als mpv-Optionen
+// Request headers reported by yt-dlp, converted to mpv options
 function headerOptions(stream) {
   const h = stream?.headers || {};
   const opts = {};
@@ -16,6 +20,8 @@ function headerOptions(stream) {
   return opts;
 }
 
+// Plays audio through libmpv in the backend; state changes arrive as SSE events.
+// Events of an old file are ignored via the token returned by /api/audio/load.
 class AudioEngine {
   constructor(player) {
     this.player = player;
@@ -28,12 +34,14 @@ class AudioEngine {
     api.on('audio.title', (t) => active() && this.player.onMediaTitle(t));
     api.on('audio.ended', (d) => active() && d.token === this.token && this.player.onEnded());
     api.on('audio.error', (d) => active() && d.token === this.token && this.player.onError(d.message));
+    // A "radio" stream that turns out to carry video is moved to the video engine
     api.on('audio.hasVideo', (has) => {
       if (active() && has && this.player.current?.kind === 'stream') this.player.switchToVideo();
     });
     api.on('audio.volume', (v) => active() && this.player.onVolume(v));
   }
 
+  // Loads and starts an item in the backend player.
   async load(item) {
     const url = item.stream?.url || item.url;
     const res = await api.post('/api/audio/load', { url, options: { ...(item.options || {}), ...headerOptions(item.stream) } });
@@ -45,9 +53,11 @@ class AudioEngine {
   stop() { this.token = null; api.post('/api/audio/stop').catch(() => {}); }
   setVolume(v) { api.post('/api/audio/volume', { volume: v }).catch(() => {}); }
   setMute(m) { api.post('/api/audio/mute', { mute: m }).catch(() => {}); }
-  setSpeed() {}
+  setSpeed() {}   // audio always plays at normal speed
 }
 
+// Plays video in a <video> element. Several ways are tried one after another
+// (see fallback()) until one works: hls.js, direct playback, backend conversion.
 class VideoEngine {
   constructor(player) {
     this.player = player;
@@ -55,12 +65,12 @@ class VideoEngine {
     this.el.preload = 'auto';
     this.el.playsInline = true;
     this.mode = null;        // direct | hls | transcode
-    this.offset = 0;         // Startzeit der laufenden Umwandlung
-    this.info = null;        // Ergebnis der Analyse (Spuren, Kapitel, Dauer)
-    this.hls = null;
-    this.aid = null;
-    this.sid = null;
-    this.loadId = 0;
+    this.offset = 0;         // start time of the running conversion
+    this.info = null;        // probe result (tracks, chapters, duration)
+    this.hls = null;         // hls.js instance while mode === 'hls'
+    this.aid = null;         // selected audio track (conversion only)
+    this.sid = null;         // selected subtitle track (conversion only)
+    this.loadId = 0;         // incremented per load; stale async results are dropped
     const active = () => this.player.engine === this;
     const v = this.el;
     v.addEventListener('timeupdate', () => active() && this.player.onPosition(this.position()));
@@ -76,40 +86,45 @@ class VideoEngine {
     api.on('video.error', (d) => active() && this.mode === 'transcode' && this.fallback(d.message));
   }
 
+  // Status text over the video area (null hides it).
   status(text) { this.player.emit('video-status', text); }
 
+  // Position in the media: a conversion started at `offset` begins at currentTime 0.
   position() { return this.offset + (this.el.currentTime || 0); }
 
   isHls(url) { return /^https?:/.test(url) && /\.m3u8?(\?|$)|\/hls\//i.test(url); }
 
+  // hls.js is loaded as a classic script (window.Hls) and needs Media Source Extensions.
   static hlsSupported() { return !!(window.Hls && window.Hls.isSupported()); }
 
-  // Streams, die eigene Anfrage-Header brauchen, kann nur das Backend (libmpv) abrufen
+  // Streams that need their own request headers can only be fetched by the backend (libmpv)
   static needsHeaders(item) {
     const o = item.options || {};
     return !!(o['user-agent'] || o.referrer || o['http-header-fields']);
   }
 
+  // Opens an item and picks the first playback way; `start` is the position in seconds.
   async load(item, start = 0) {
     const id = ++this.loadId;
     this.detach();
     this.info = null;
     this.aid = null;
     this.sid = null;
-    this.tried = new Set();      // bereits versuchte Wege: hls, direct, transcode, encode
+    this.tried = new Set();      // ways already tried: hls, direct, transcode, encode
     this.forceEncode = false;
     this.remuxed = false;
     this.lastError = '';
     this.failed = false;
     this.status('Wird geöffnet …');
     this.url = item.stream?.url || item.url;
+    // Extra data from yt-dlp for the backend conversion
     this.extra = item.stream ? {
       audio_url: item.stream.audio_url || null,
       headers: item.stream.headers || {},
       video_codec: /^avc1/.test(item.stream.vcodec || '') ? 'h264' : null,
     } : {};
     if (item.stream) {
-      // Videoportal/Mediathek: getrennte Bild-/Tonspur → zusammenführen; sonst HLS bzw. direkt
+      // Video portal/broadcaster library: separate video/audio → merge in the backend; else HLS or direct
       const st = item.stream;
       const browserCodecs = /^(avc1|vp0?9|av01)/.test(st.vcodec || '') && /^(mp4a|opus|vorbis|none)/.test(st.acodec || 'none');
       if (st.audio_url) { this.tried.add('transcode'); await this.transcode(start); return; }
@@ -120,7 +135,7 @@ class VideoEngine {
       }
     }
     if (item.url.startsWith('srg:')) {
-      // SRG-Livestreams (SRF, RTS, RSI): aktuelle Adresse mit Zugangs-Token abrufen
+      // SRG live streams (SRF, RTS, RSI): fetch the current address with access token
       const res = await api.get('/api/tv/resolve', { url: item.url });
       if (id !== this.loadId) return;
       this.url = res.url;
@@ -135,10 +150,11 @@ class VideoEngine {
       this.info = await api.post('/api/video/probe', { url: this.url, options: item.options || {} });
     } catch (err) {
       if (id !== this.loadId) return;
-      if (remote) { this.fallback(err.message); return; }   // z. B. CDN weist ab → andere Wege probieren
+      if (remote) { this.fallback(err.message); return; }   // e.g. the CDN refuses → try other ways
       throw err;
     }
     if (id !== this.loadId) return;
+    // A "TV" station without picture is played as radio
     if (!this.info.has_video && this.player.current?.kind === 'tv') { this.player.switchToAudio(); return; }
     this.player.onInfo(this.info);
     if (this.info.duration) this.player.onDuration(this.info.duration);
@@ -151,7 +167,8 @@ class VideoEngine {
     }
   }
 
-  // Nächsten Wiedergabeweg versuchen: hls.js → direkt → Umwandlung im Backend
+  // Try the next playback way: hls.js → direct → conversion in the backend.
+  // When all ways have failed, the error is reported once (this.failed).
   fallback(reason) {
     const item = this.player.current;
     if (!item || this.failed) return;
@@ -163,10 +180,10 @@ class VideoEngine {
       ways.push('direct');
     }
     ways.push('transcode');
-    // Umgepacktes H.264 konnte der Browser nicht abspielen → vollständig neu kodieren
+    // Remuxed H.264 could not be played by the browser → re-encode completely
     if (this.tried.has('transcode') && this.remuxed) ways.push('encode');
     const next = ways.find((w) => !this.tried.has(w));
-    const pos = this.info?.duration ? this.position() : 0;     // Live-Streams beginnen neu
+    const pos = this.info?.duration ? this.position() : 0;     // live streams start over
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (!next) {
       this.failed = true;
@@ -179,6 +196,7 @@ class VideoEngine {
     else this.transcode(pos, next === 'encode').catch((e) => this.fallback(e.message));
   }
 
+  // Lets the <video> element play the file/URL itself.
   playDirect(src, start = 0) {
     this.mode = 'direct';
     this.offset = 0;
@@ -187,21 +205,22 @@ class VideoEngine {
     this.el.play().catch(() => {});
   }
 
+  // Plays an HLS stream with hls.js.
   playHls(url) {
     this.mode = 'hls';
     this.offset = 0;
     const hls = new window.Hls({ enableWorker: true, lowLatencyMode: false });
     this.hls = hls;
     hls.on(window.Hls.Events.ERROR, (_e, data) => {
-      // z. B. nicht unterstützte Codecs oder kein HLS → andere Wege probieren
+      // e.g. unsupported codecs or not HLS at all → try other ways
       if (data.fatal && this.hls === hls) this.fallback(`HLS: ${data.details}`);
     });
     hls.on(window.Hls.Events.BUFFER_CODECS, (_e, data) => {
-      // hls.js überspringt Videoformate, die es nicht kennt (z. B. MPEG-2), und spielt dann nur den Ton.
-      // Bei TV-Sendern und Videos stattdessen über das Backend umwandeln.
+      // hls.js skips video formats it does not know (e.g. MPEG-2) and then plays only the sound.
+      // For TV stations and videos, convert in the backend instead.
       if (this.hls === hls && !data.video && !data.audiovideo && ['tv', 'video'].includes(this.player.current?.kind)) {
-        // Kein Bild: entweder ein Videoformat, das hls.js nicht kennt (z. B. MPEG-2) → umwandeln,
-        // oder ein reiner Radiostream → als Radio abspielen. libmpv entscheidet.
+        // No picture: either a video format hls.js does not know (e.g. MPEG-2) → convert,
+        // or a pure radio stream → play as radio. libmpv decides.
         const id = this.loadId;
         const item = this.player.current;
         api.post('/api/video/probe', { url: this.url, options: item.options || {} }).then((info) => {
@@ -216,6 +235,8 @@ class VideoEngine {
     this.el.play().catch(() => {});
   }
 
+  // Starts a conversion session in the backend (remux or, with `encode`, full re-encode)
+  // from `start` and plays its fragmented MP4 output.
   async transcode(start = 0, encode = this.forceEncode) {
     const item = this.player.current;
     if (!item) return;
@@ -234,13 +255,15 @@ class VideoEngine {
     this.el.play().catch(() => {});
   }
 
+  // Error of the <video> element → next playback way.
   onVideoError() {
     const err = this.el.error;
     if (!err || !this.el.getAttribute('src')) return;
-    if (this.mode === 'hls' && this.hls) return;   // hls.js meldet seine Fehler selbst
+    if (this.mode === 'hls' && this.hls) return;   // hls.js reports its errors itself
     this.fallback(err.message || `Fehler ${err.code}`);
   }
 
+  // Releases the current source (and hls.js) without touching the backend.
   detach() {
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     this.el.pause();
@@ -250,6 +273,8 @@ class VideoEngine {
 
   setPaused(paused) { if (paused) this.el.pause(); else this.el.play().catch(() => {}); }
 
+  // During a conversion, positions within the buffer are reached directly; everything
+  // else restarts the conversion at the new position (unless the source cannot seek).
   seek(pos) {
     if (this.mode === 'transcode') {
       const rel = pos - this.offset;
@@ -274,6 +299,7 @@ class VideoEngine {
   setMute(m) { this.el.muted = m; }
   setSpeed(s) { this.el.playbackRate = s; }
 
+  // Changing tracks restarts the conversion with the new track at the current position.
   selectAudio(id) {
     this.aid = id;
     this.transcode(this.position()).catch((e) => this.player.onError(e.message));
@@ -287,12 +313,13 @@ class VideoEngine {
   }
 }
 
+// Queue and transport; delegates the actual playback to the matching engine.
 export class Player extends EventTarget {
   constructor(settings) {
     super();
-    this.queue = [];
-    this.index = -1;
-    this.order = [];
+    this.queue = [];          // items (copies, so that resolving does not change the source)
+    this.index = -1;          // index of the current item in queue
+    this.order = [];          // playing order (queue indices; shuffled if shuffle is on)
     this.shuffle = !!settings.shuffle;
     this.repeat = settings.repeat || 'off';
     this.volume = Math.min(100, settings.volume ?? 80);
@@ -303,7 +330,7 @@ export class Player extends EventTarget {
     this.state = 'stopped';
     this.speed = 1;
     this.info = null;
-    this.engine = null;
+    this.engine = null;       // audio or video engine of the current item
     this.audio = new AudioEngine(this);
     this.video = new VideoEngine(this);
     this.video.setVolume(this.volume);
@@ -312,7 +339,7 @@ export class Player extends EventTarget {
     this.setupMediaSession();
   }
 
-  // Steuerung über Medientasten, Systemoberfläche und das Bild-in-Bild-Fenster
+  // Control via media keys, the system UI and the picture-in-picture window
   setupMediaSession() {
     const ms = navigator.mediaSession;
     if (!ms) return;
@@ -326,7 +353,7 @@ export class Player extends EventTarget {
       seekto: (d) => d.seekTime != null && this.seek(d.seekTime),
     };
     for (const [action, fn] of Object.entries(handlers)) {
-      try { ms.setActionHandler(action, fn); } catch (_) { /* Aktion nicht unterstützt */ }
+      try { ms.setActionHandler(action, fn); } catch (_) { /* action not supported */ }
     }
     this.addEventListener('current', (e) => {
       const item = e.detail;
@@ -349,6 +376,7 @@ export class Player extends EventTarget {
       && this.video.el.videoWidth > 0;
   }
 
+  // Toggles picture-in-picture for the video element.
   async togglePip() {
     try {
       if (this.pipActive) await document.exitPictureInPicture();
@@ -364,7 +392,7 @@ export class Player extends EventTarget {
   get current() { return this.queue[this.index] || null; }
   get isVideo() { return this.engine === this.video; }
 
-  // ------------------------------------------------------------ Rückmeldungen der Engines
+  // ------------------------------------------------------------ feedback from the engines
   onPosition(pos) { this.position = pos; this.emit('position', pos); }
   onDuration(dur) { this.duration = dur; this.emit('duration', dur); }
   onPaused(p) {
@@ -377,6 +405,7 @@ export class Player extends EventTarget {
   onInfo(info) { this.info = info; this.emit('info', info); }
   onEnded() { this.advance(true); }
 
+  // Reports an error and skips to the next item (if any), otherwise stops.
   onError(message) {
     this.emit('error', message || 'Wiedergabe fehlgeschlagen');
     this.video.status(null);
@@ -387,7 +416,8 @@ export class Player extends EventTarget {
     }
   }
 
-  // ------------------------------------------------------------ Warteschlange
+  // ------------------------------------------------------------ queue
+  // Recomputes the playing order; with shuffle the current item stays first.
   rebuildOrder(keepCurrent = true) {
     const n = this.queue.length;
     if (this.shuffle) {
@@ -398,6 +428,7 @@ export class Player extends EventTarget {
     }
   }
 
+  // Replaces the queue and plays item `start`.
   playItems(items, start = 0) {
     if (!items || !items.length) return;
     this.queue = items.map((i) => ({ ...i }));
@@ -407,6 +438,7 @@ export class Player extends EventTarget {
     this.loadCurrent();
   }
 
+  // Appends items (or inserts them after the current one with `nextUp`).
   enqueue(items, nextUp = false) {
     if (!items.length) return;
     if (!this.queue.length) { this.playItems(items); return; }
@@ -416,6 +448,7 @@ export class Player extends EventTarget {
     this.emit('queue');
   }
 
+  // Removes queue rows (the current item is kept).
   removeFromQueue(rows) {
     for (const r of [...new Set(rows)].sort((a, b) => b - a)) {
       if (r === this.index || r < 0 || r >= this.queue.length) continue;
@@ -426,6 +459,7 @@ export class Player extends EventTarget {
     this.emit('queue');
   }
 
+  // Clears the queue except for the current item.
   clearQueue() {
     const cur = this.current;
     this.queue = cur ? [cur] : [];
@@ -434,6 +468,7 @@ export class Player extends EventTarget {
     this.emit('queue');
   }
 
+  // Plays a queue row.
   jumpTo(row) {
     if (row < 0 || row >= this.queue.length) return;
     this.index = row;
@@ -441,20 +476,20 @@ export class Player extends EventTarget {
     this.loadCurrent();
   }
 
+  // Loads the current item into the matching engine and starts it.
   async loadCurrent(start = 0) {
     const item = this.current;
     if (!item) return;
     if (item.online && !item.direct_stream) {
-      // Videoportale/Mediatheken: Stream-Adressen laufen ab → bei jeder Wiedergabe neu ermitteln
+      // Video portals/broadcaster libraries: stream addresses expire → resolve again on every playback
       this.emit('current', item);
       this.video.status('Wird aus dem Portal geladen …');
       try {
         const res = await api.post('/api/online/resolve', { url: item.url });
         if (this.current !== item) return;
-        Object.assign(item, { stream: res.stream, kind: res.kind, title: item.title || res.title,
+        Object.assign(item, { stream: res.stream, kind: res.kind, title: res.title,
           artist: res.artist || item.artist, album: res.album || item.album, cover: res.cover || item.cover,
           duration: res.duration, display_title: res.title });
-        item.title = res.title;
       } catch (err) {
         if (this.current === item) { this.video.status(null); this.onError(err.message); }
         return;
@@ -480,9 +515,11 @@ export class Player extends EventTarget {
     } catch (err) {
       if (this.current === item) this.onError(err.message);
     }
+    // Library items: update "recently played"
     if (item.media_id != null) api.post('/api/library/played', { id: item.media_id }).catch(() => {});
   }
 
+  // Radio stream with picture: play it with the video engine as TV.
   switchToVideo() {
     const item = this.current;
     if (!item) return;
@@ -490,7 +527,7 @@ export class Player extends EventTarget {
     this.loadCurrent(this.position);
   }
 
-  // TV-Stream ohne Bild (z. B. Radiosender in einer TV-Liste) über die Audio-Wiedergabe abspielen
+  // TV stream without picture (e.g. a radio station in a TV list): play it with the audio engine
   switchToAudio() {
     const item = this.current;
     if (!item || item.online) return;
@@ -498,6 +535,8 @@ export class Player extends EventTarget {
     this.loadCurrent();
   }
 
+  // Moves `step` items in the playing order. `auto` = end of an item (respects repeat
+  // "one" and stops at the end of the queue; manual skipping does not stop).
   advance(auto = false, step = 1) {
     if (!this.queue.length) return;
     if (auto && this.repeat === 'one') { this.loadCurrent(); return; }
@@ -522,7 +561,7 @@ export class Player extends EventTarget {
     this.emit('state', 'stopped');
   }
 
-  // ------------------------------------------------------------ Transport
+  // ------------------------------------------------------------ transport
   playPause() {
     if (!this.current) return;
     if (this.state === 'stopped') { this.loadCurrent(); return; }
@@ -540,6 +579,7 @@ export class Player extends EventTarget {
 
   next() { this.advance(false, 1); }
 
+  // After 3 seconds "previous" restarts the current item, like most players.
   previous() {
     if (this.position > 3 && this.state !== 'stopped') { this.seek(0); return; }
     this.advance(false, -1);
@@ -569,6 +609,7 @@ export class Player extends EventTarget {
     this.emit('mute', this.muted);
   }
 
+  // Shuffle and repeat are saved in the settings.
   setShuffle(on) {
     this.shuffle = on;
     this.rebuildOrder();
@@ -584,7 +625,7 @@ export class Player extends EventTarget {
 
   setSpeed(s) { this.speed = s; this.engine?.setSpeed(s); this.emit('speed', s); }
 
-  // ------------------------------------------------------------ Spuren, Kapitel, Disc-Titel
+  // ------------------------------------------------------------ tracks, chapters, disc titles
   selectAudioTrack(id) { if (this.isVideo) this.video.selectAudio(id); }
   selectSubtitle(id) { if (this.isVideo) this.video.selectSub(id); }
 
@@ -593,6 +634,7 @@ export class Player extends EventTarget {
     if (ch && ch.time != null) this.seek(ch.time);
   }
 
+  // Plays another title of the inserted DVD/Blu-ray.
   selectDiscTitle(n) {
     const item = this.current;
     if (!item || !['dvd', 'bluray'].includes(item.kind)) return;

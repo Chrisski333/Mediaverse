@@ -1,4 +1,6 @@
-// Seiten der Mediathek.
+// Pages of the media library: tracks, recently added, albums, artists, videos and
+// playlists. The data comes from /api/library/*; every row carries a ready-made
+// queue item (`row.item`) that can be handed to the player directly.
 import * as api from '../api.js';
 import {
   VirtualTable, coverHtml, emptyState, pageHeader, renderGrid, showMenu,
@@ -6,12 +8,14 @@ import {
 import { icon } from '../icons.js';
 import { esc, formatDuration, h, shuffled } from '../util.js';
 
+// Marks the row of the item that is playing (by library ID or path).
 const isPlayingRow = (ctx) => (row) => {
   const cur = ctx.player.current;
   if (!cur || !row) return false;
   return (cur.media_id != null && cur.media_id === row.id) || cur.url === row.path;
 };
 
+// Column definitions of track tables, selected and ordered by `keys`.
 export function trackColumns(keys) {
   const all = {
     track_no: { key: 'track_no', label: '#', width: '46px', num: true,
@@ -29,6 +33,8 @@ export function trackColumns(keys) {
   return keys.map((k) => all[k]);
 }
 
+// Track table: double click/Enter plays the visible rows from the activated one,
+// right click opens the track context menu (plus page-specific `extraMenu` entries).
 export function makeTrackTable(ctx, keys, { sortable = true, extraMenu } = {}) {
   const table = new VirtualTable({
     columns: trackColumns(keys),
@@ -41,6 +47,7 @@ export function makeTrackTable(ctx, keys, { sortable = true, extraMenu } = {}) {
   return table;
 }
 
+// Common base of the library pages: the App calls setSearch() for the search field.
 class Page {
   constructor(ctx) {
     this.ctx = ctx;
@@ -53,8 +60,9 @@ class Page {
   onShow() { return this.refresh(); }
 }
 
-// ------------------------------------------------------------------ Titel
+// ------------------------------------------------------------------ tracks
 
+// All music tracks, or (recent = true) the most recently added ones.
 export class SongsPage extends Page {
   constructor(ctx, { title = 'Titel', recent = false } = {}) {
     super(ctx);
@@ -73,6 +81,7 @@ export class SongsPage extends Page {
   async refresh() {
     let rows;
     if (this.recent) {
+      // The backend returns a fixed number of newest tracks; search filters locally
       rows = await api.get('/api/library/recent');
       const s = this.search.toLowerCase();
       if (s) rows = rows.filter((r) => `${r.title} ${r.artist} ${r.album}`.toLowerCase().includes(s));
@@ -83,19 +92,22 @@ export class SongsPage extends Page {
     const total = rows.reduce((a, r) => a + (r.duration || 0), 0);
     this.header.setSub(this.recent ? `Die ${rows.length} neuesten Titel deiner Mediathek`
       : `${rows.length} Titel · ${formatDuration(total)}`);
+    // "Library is empty" only without search (otherwise the empty table means "no match")
     const showEmpty = !rows.length && !this.search;
     this.empty.hidden = !showEmpty;
     this.table.el.hidden = showEmpty;
   }
 
+  // Plays all visible rows in table order or shuffled.
   playAll(shuffle) {
     const items = this.table.rows.map((r) => r.item);
     this.ctx.player.playItems(shuffle ? shuffled(items) : items, 0);
   }
 }
 
-// ------------------------------------------------------------------ Alben
+// ------------------------------------------------------------------ albums
 
+// Grid of albums; opening one shows its detail view on the same page.
 export class AlbumsPage extends Page {
   constructor(ctx) {
     super(ctx);
@@ -110,6 +122,7 @@ export class AlbumsPage extends Page {
     this.detailTable = makeTrackTable(ctx, ['track_no', 'title', 'artist', 'duration']);
   }
 
+  // Queue items of all tracks of an album.
   albumItems(album) {
     return api.get('/api/library/album', { name: album.name, artist: album.artist }).then((rows) => rows.map((r) => r.item));
   }
@@ -124,9 +137,10 @@ export class AlbumsPage extends Page {
     });
     const showEmpty = !albums.length && !this.search;
     this.empty.hidden = !showEmpty;
-    if (this.detail.hidden) this.listView.hidden = showEmpty;
+    if (this.detail.hidden) this.listView.hidden = showEmpty;   // keep an open detail view
   }
 
+  // Context menu of an album tile.
   async albumMenu(album, e) {
     const items = await this.albumItems(album);
     const p = this.ctx.player;
@@ -138,6 +152,7 @@ export class AlbumsPage extends Page {
     ], e.clientX, e.clientY);
   }
 
+  // Detail view: cover, metadata and track list of an album.
   async openAlbum(album) {
     const rows = await api.get('/api/library/album', { name: album.name, artist: album.artist });
     const total = rows.reduce((a, r) => a + (r.duration || 0), 0);
@@ -164,12 +179,13 @@ export class AlbumsPage extends Page {
   }
 }
 
-// ------------------------------------------------------------------ Interpreten
+// ------------------------------------------------------------------ artists
 
+// Artist list on the left; albums and tracks of the selected artist on the right.
 export class ArtistsPage extends Page {
   constructor(ctx) {
     super(ctx);
-    this.current = null;
+    this.current = null;      // name of the selected artist
     const split = h(`<div class="split"><div class="left"></div><div class="right"></div></div>`);
     const left = split.querySelector('.left');
     left.append(pageHeader('Interpreten').el);
@@ -189,6 +205,7 @@ export class ArtistsPage extends Page {
     this.el.append(split);
   }
 
+  // Reloads the artist list and keeps the selection if the artist still exists.
   async refresh() {
     const artists = await api.get('/api/library/artists', { search: this.search });
     this.list.innerHTML = artists.map((a) => `<div class="list-item" data-name="${esc(a.name)}">${icon('artist')}
@@ -198,6 +215,7 @@ export class ArtistsPage extends Page {
     await this.select(names.includes(this.current) ? this.current : names[0]);
   }
 
+  // Shows albums and tracks of an artist; clicking an album tile plays the album.
   async select(name) {
     this.current = name;
     for (const el of this.list.children) el.classList.toggle('active', el.dataset.name === name);
@@ -216,8 +234,9 @@ export class ArtistsPage extends Page {
   }
 }
 
-// ------------------------------------------------------------------ Videos
+// ------------------------------------------------------------------ videos
 
+// Grid of videos with thumbnails generated by the backend.
 export class VideosPage extends Page {
   constructor(ctx) {
     super(ctx);
@@ -236,6 +255,7 @@ export class VideosPage extends Page {
       image: api.thumbUrl(v.path, v.duration), video: v,
     })), {
       wide: true,
+      // The thumbnail doubles as cover (player bar, media session)
       onOpen: (it) => this.ctx.player.playItems([{ ...it.video.item, cover: it.image }], 0),
       onPlay: (it) => this.ctx.player.playItems([{ ...it.video.item, cover: it.image }], 0),
       onContext: (it, e) => this.ctx.trackMenu([it.video], e),
@@ -246,8 +266,9 @@ export class VideosPage extends Page {
   }
 }
 
-// ------------------------------------------------------------------ Wiedergabeliste
+// ------------------------------------------------------------------ playlist
 
+// One user playlist (the App reuses this page for every playlist).
 export class PlaylistPage extends Page {
   constructor(ctx) {
     super(ctx);
@@ -255,6 +276,7 @@ export class PlaylistPage extends Page {
     this.header = pageHeader('Wiedergabeliste');
     this.header.button('Abspielen', 'play', { primary: true, onClick: () => ctx.player.playItems(this.table.rows.map((r) => r.item), 0) });
     this.header.button('Zufällig', 'shuffle', { onClick: () => ctx.player.playItems(shuffled(this.table.rows.map((r) => r.item)), 0) });
+    // "…" button: rename, export, delete
     const more = this.header.button('', 'more');
     more.title = 'Weitere Aktionen';
     more.addEventListener('click', (e) => {
@@ -275,6 +297,7 @@ export class PlaylistPage extends Page {
     this.el.append(this.header.el, this.table.el);
   }
 
+  // Switches the page to another playlist.
   show(playlist) { this.playlist = playlist; return this.refresh(); }
 
   async refresh() {
@@ -286,6 +309,7 @@ export class PlaylistPage extends Page {
     this.table.setRows(rows);
   }
 
+  // Removes entries by their position in the list (a track may occur more than once).
   async remove(indices) {
     await api.post(`/api/playlists/${this.playlist.id}/remove`, { positions: indices });
     await this.refresh();

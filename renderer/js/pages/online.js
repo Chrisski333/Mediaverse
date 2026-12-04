@@ -1,10 +1,13 @@
-// Mediatheken & Portale: übergreifend suchen, Webseiten eingebettet anzeigen, im eigenen Player abspielen.
+// Broadcaster libraries & video portals: search across sources, show web pages in an
+// embedded <webview> and play their videos in Mediaverse's own player (via yt-dlp
+// in the backend). The page has three views: portal tiles (home), search results
+// and the embedded browser.
 import * as api from '../api.js';
 import { pageHeader, showMenu, toast } from '../components.js';
 import { icon } from '../icons.js';
 import { esc, formatDuration, h } from '../util.js';
 
-// Farben der Kacheln (nur zur Unterscheidung, keine Markenlogos)
+// Colours of the tiles (only to tell them apart; no brand logos)
 const TILE_COLORS = {
   youtube: '#e62117', twitch: '#7a45d6', dailymotion: '#0066dc', vimeo: '#1a9bd7', kick: '#2f9e44',
   archive: '#555c66', peertube: '#e0730a', soundcloud: '#f2600d', mixcloud: '#4d5bd6',
@@ -16,13 +19,13 @@ const TILE_COLORS = {
   yleareena: '#1c7a8c', ctivysilani: '#0a3d91', tvpvod: '#24479a', pbs: '#2638c4', cbcgem: '#c8102e',
   abciview: '#1f2937', sbsondemand: '#b8860b',
 };
+// Default subtitle of the page header
 const SUB = 'Mediatheken und Portale aus aller Welt durchsuchen und im eigenen Player abspielen';
 
 export class OnlinePage {
   constructor(ctx) {
     this.ctx = ctx;
-    this.portals = [];
-    this.supported = null;
+    this.portals = [];        // portal list from the backend (loaded on first show)
     this.el = h('<section class="page online-page"></section>');
     this.header = pageHeader('Mediatheken & Portale', SUB);
     this.tiles = h('<div class="portal-home"></div>');
@@ -43,11 +46,12 @@ export class OnlinePage {
       <button class="btn" data-a="queue" title="Zur Warteschlange hinzufügen">${icon('add')}Warteschlange</button>
     </div>`);
     this.hint = h('<p class="hint browser-hint" hidden></p>');
-    this.view = null;   // <webview> wird erst beim ersten Öffnen eines Portals erzeugt
+    this.view = null;   // the <webview> is only created when a portal is opened for the first time
     this.viewHost = h('<div class="webview-host" hidden></div>');
     this.el.append(this.header.el, this.searchBar, this.toolbar, this.hint, this.results, this.tiles, this.viewHost);
     this.address = this.toolbar.querySelector('.address');
     this.toolbar.addEventListener('click', (e) => this.onAction(e.target.closest('[data-a]')?.dataset.a));
+    // Address bar: Enter opens the address (https:// is added if missing)
     this.address.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       let url = this.address.value.trim();
@@ -57,6 +61,7 @@ export class OnlinePage {
     });
   }
 
+  // Loads portals and search sources once.
   async onShow() {
     if (!this.portals.length) {
       try {
@@ -69,14 +74,16 @@ export class OnlinePage {
     }
   }
 
+  // Search source checkboxes (their state is kept in localStorage) and the portal
+  // tiles grouped by region.
   renderTiles() {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('mediaverse.searchSources') || '{}'); } catch (_) { /* egal */ }
+    try { saved = JSON.parse(localStorage.getItem('mediaverse.searchSources') || '{}'); } catch (_) { /* ignore broken data */ }
     this.searchBar.querySelector('.portal-sources').innerHTML = Object.entries(this.sources).map(([k, label]) => `
       <label class="check-inline"><input type="checkbox" value="${esc(k)}" ${saved[k] === false ? '' : 'checked'}> ${esc(label)}</label>`).join('');
     this.searchBar.querySelector('.portal-sources').onchange = () => {
       const state = Object.fromEntries([...this.searchBar.querySelectorAll('.portal-sources input')].map((i) => [i.value, i.checked]));
-      try { localStorage.setItem('mediaverse.searchSources', JSON.stringify(state)); } catch (_) { /* egal */ }
+      try { localStorage.setItem('mediaverse.searchSources', JSON.stringify(state)); } catch (_) { /* storage full/disabled */ }
     };
     const groups = [];
     for (const p of this.portals) {
@@ -100,12 +107,13 @@ export class OnlinePage {
     };
   }
 
+  // Creates the embedded browser (a separate, persistent session for the portals).
   createView(url) {
     const view = document.createElement('webview');
-    view.setAttribute('partition', 'persist:mediatheken');   // Anmeldungen/Cookies bleiben erhalten
-    // wie ein normaler Chrome-Browser auftreten (manche Portale lehnen „Electron“ ab)
+    view.setAttribute('partition', 'persist:mediatheken');   // logins/cookies are kept
+    // Appear as a normal Chrome browser (some portals reject "Electron")
     view.setAttribute('useragent', navigator.userAgent.replace(/ (Electron|mediaverse)\/\S+/gi, ''));
-    view.setAttribute('src', url);      // Adresse schon beim Erzeugen setzen (vor dem Einhängen)
+    view.setAttribute('src', url);      // set the address when creating it (before attaching)
     this.viewReady = false;
     view.addEventListener('dom-ready', () => { this.viewReady = true; }, { once: true });
     const onNav = () => this.onNavigated();
@@ -113,6 +121,7 @@ export class OnlinePage {
     view.addEventListener('did-navigate-in-page', onNav);
     view.addEventListener('page-title-updated', () => this.updateTitle());
     view.addEventListener('did-fail-load', (e) => {
+      // -3 = ERR_ABORTED (e.g. a navigation replaced by another one): not an error
       if (e.errorCode !== -3 && e.isMainFrame) this.setHint(`Seite konnte nicht geladen werden (${e.errorDescription}).`, true);
     });
     this.viewHost.append(view);
@@ -120,13 +129,15 @@ export class OnlinePage {
     return view;
   }
 
+  // Back to the portal tiles.
   showHome() {
     this.tiles.hidden = false; this.toolbar.hidden = true; this.viewHost.hidden = true; this.hint.hidden = true;
     this.results.hidden = true; this.searchBar.hidden = false;
     this.header.setSub(SUB);
   }
 
-  // ------------------------------------------------------------------ Suche
+  // ------------------------------------------------------------------ search
+  // Searches the selected sources; results of an outdated search are dropped (searchSeq).
   async search() {
     const query = this.searchBar.querySelector('.portal-query').value.trim();
     if (!query) return;
@@ -149,6 +160,7 @@ export class OnlinePage {
     this.renderResults(query, res);
   }
 
+  // Result list grouped by source; errors of single sources are shown in their section.
   renderResults(query, res) {
     this.found = [];
     const total = Object.values(res.results).reduce((n, l) => n + l.length, 0);
@@ -189,21 +201,23 @@ export class OnlinePage {
       e.preventDefault();
       const r = this.found[+row.dataset.i];
       showMenu([
-        { label: 'Abspielen', icon: 'play', action: () => this.onResult(r, 'play') },
-        { label: 'Zur Warteschlange hinzufügen', icon: 'add', action: () => this.onResult(r, 'queue') },
-        { label: 'Seite im Portal öffnen', icon: 'video', action: () => this.onResult(r, 'page') },
+        { label: 'Abspielen', action: () => this.onResult(r, 'play') },
+        { label: 'Zur Warteschlange hinzufügen', action: () => this.onResult(r, 'queue') },
+        { label: 'Seite im Portal öffnen', action: () => this.onResult(r, 'page') },
       ], e.clientX, e.clientY);
     };
   }
 
+  // Queue item of a search result; the player resolves the stream when it plays it.
   resultItem(r) {
     const item = { url: r.url, title: r.title, artist: r.subtitle || '', album: this.sources[r.source] || '',
       duration: r.duration || null, cover: r.thumbnail || null, kind: r.kind === 'audio' ? 'audio' : 'video',
       online: true, media_id: null, options: {}, display_title: r.title };
-    if (r.stream) Object.assign(item, { stream: r.stream, direct_stream: true });   // Mediatheken: direkte Adresse
+    if (r.stream) Object.assign(item, { stream: r.stream, direct_stream: true });   // libraries: direct address
     return item;
   }
 
+  // Actions of a result row: play, queue or open its page in the embedded browser.
   onResult(r, action) {
     if (!r) return;
     if (action === 'play') this.ctx.player.playItems([this.resultItem(r)], 0);
@@ -211,6 +225,7 @@ export class OnlinePage {
     else if (action === 'page') this.open(r.url);
   }
 
+  // Shows the embedded browser with `url`.
   open(url) {
     this.tiles.hidden = true;
     this.results.hidden = true;
@@ -219,52 +234,57 @@ export class OnlinePage {
     this.viewHost.hidden = false;
     this.address.value = url;
     if (!this.view) this.createView(url);
-    else if (this.viewReady) this.view.loadURL(url).catch(() => {});   // Ladefehler meldet did-fail-load
+    else if (this.viewReady) this.view.loadURL(url).catch(() => {});   // load errors are reported by did-fail-load
     else this.view.src = url;
   }
 
+  // Address of the embedded page (getURL throws before the first load).
   currentUrl() {
     try { return this.view.getURL(); } catch (_) { return this.address.value; }
   }
 
+  // After every navigation: update the address bar and tell the user whether the
+  // page can be played in Mediaverse.
   async onNavigated() {
     const url = this.currentUrl();
     if (!url || url === 'about:blank') return;
-    if (document.activeElement !== this.address) this.address.value = url;   // nicht beim Tippen überschreiben
-    this.supported = null;
+    if (document.activeElement !== this.address) this.address.value = url;   // do not overwrite while typing
     try {
       const res = await api.post('/api/online/check', { url });
       if (this.currentUrl() !== url) return;
-      this.supported = res.supported;
       this.setHint(res.supported
         ? 'Diese Seite kann in Mediaverse abgespielt werden.'
         : 'Öffne eine einzelne Sendung bzw. ein Video und wähle dann „In Mediaverse abspielen“.', false);
     } catch (_) { this.setHint('', false); }
   }
 
+  // Page title of the embedded page as subtitle.
   updateTitle() {
-    try { this.header.setSub(this.view.getTitle()); } catch (_) { /* noch nicht geladen */ }
+    try { this.header.setSub(this.view.getTitle()); } catch (_) { /* not loaded yet */ }
   }
 
+  // Hint line under the browser toolbar (empty text hides it).
   setHint(text, isError) {
     this.hint.textContent = text;
     this.hint.hidden = !text;
     this.hint.classList.toggle('error-text', !!isError);
   }
 
+  // Queue item of the page shown in the embedded browser.
   item() {
     const url = this.currentUrl();
     let title = '';
-    try { title = this.view.getTitle(); } catch (_) { /* egal */ }
+    try { title = this.view.getTitle(); } catch (_) { /* no title: the URL is shown instead */ }
     return { url, title, artist: '', album: '', duration: null, cover: null, kind: 'video', online: true,
       media_id: null, options: {}, display_title: title || url };
   }
 
   pauseWebPlayer() {
-    // Läuft das Video schon im Player der Webseite, dort anhalten
+    // If the video is already playing in the web page's player, pause it there
     this.view?.executeJavaScript("document.querySelectorAll('video,audio').forEach((m) => m.pause())").catch(() => {});
   }
 
+  // Buttons of the browser toolbar.
   onAction(action) {
     const v = this.view;
     if (action === 'home') { this.showHome(); return; }

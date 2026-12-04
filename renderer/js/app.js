@@ -1,4 +1,9 @@
-// Einstiegspunkt der Oberfläche.
+// Entry point of the user interface.
+//
+// The App class builds the navigation and pages, connects the player, the player bar
+// and the backend events, and implements the global commands (menu, keyboard,
+// drag and drop, recordings, playlists). Pages receive a small context object
+// (ctx()) instead of the App itself.
 import * as api from './api.js';
 import { confirmDialog, modal, prompt, showMenu, toast } from './components.js';
 import { icon, installIcons } from './icons.js';
@@ -13,8 +18,10 @@ import { OnlinePage } from './pages/online.js';
 import { AntennaPage } from './pages/antenna.js';
 import { $, debounce, esc, formatDuration, h } from './util.js';
 
+// Pages that are filtered by the search field in the title bar
 const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
 
+// Sidebar: section headings and page entries (playlists are appended dynamically)
 const NAV = [
   { section: 'Wiedergabe' },
   { page: 'now', label: 'Aktuelle Wiedergabe', icon: 'play' },
@@ -35,6 +42,7 @@ const NAV = [
 ];
 
 class App {
+  // Starts the UI: connects to the backend, loads the state and creates all pages.
   async start() {
     installIcons();
     await api.connect();
@@ -60,10 +68,12 @@ class App {
       online: new OnlinePage(ctx),
       antenna: new AntennaPage(ctx),
     };
+    // All pages stay in the DOM; only the current one is visible
     const content = $('#content');
     for (const page of Object.values(this.pages)) { page.el.hidden = true; content.appendChild(page.el); }
     this.bar = new PlayerBar($('#playerbar'), ctx);
     this.player.addEventListener('error', (e) => toast(e.detail, true));
+    // Window title follows the current item; videos switch to the "now playing" page
     this.player.addEventListener('current', (e) => {
       const item = e.detail;
       document.title = item ? `${item.title || item.display_title} – Mediaverse` : 'Mediaverse';
@@ -81,11 +91,13 @@ class App {
       modal({ title: 'libmpv fehlt', body: `<p>${esc(this.state.audio.error || '')}</p>`, buttons: [{ label: 'OK', primary: true }] });
     }
     await this.showPage('songs');
+    // Files passed on the command line / opened with the app before the UI was ready
     const pending = await window.native.pendingPaths();
     if (pending.length) this.openPaths(pending);
   }
 
-  // ------------------------------------------------------------ Kontext für Seiten
+  // ------------------------------------------------------------ context for pages
+  // The interface pages use to reach the app (state and player as live getters).
   ctx() {
     return {
       get state() { return app.state; },
@@ -106,6 +118,7 @@ class App {
     };
   }
 
+  // Applies the theme setting (system/dark/light) to the page and to native UI parts.
   applyTheme() {
     const mode = this.state.settings.theme || 'system';
     const dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -117,7 +130,8 @@ class App {
     }
   }
 
-  // ------------------------------------------------------------ Navigation
+  // ------------------------------------------------------------ navigation
+  // Builds the sidebar; clicks and context menus are handled by delegation.
   buildNav() {
     const nav = $('#nav');
     nav.innerHTML = NAV.map((n) => (n.section
@@ -148,6 +162,7 @@ class App {
     });
   }
 
+  // Highlights the entry of the current page (or playlist).
   markNav() {
     for (const el of document.querySelectorAll('#nav .nav-item')) {
       const active = this.currentPage === 'playlist'
@@ -157,6 +172,7 @@ class App {
     }
   }
 
+  // Shows a page; library pages are (re)loaded with the current search text.
   async showPage(name) {
     const page = this.pages[name];
     if (!page) return;
@@ -176,6 +192,7 @@ class App {
     }
   }
 
+  // Shows one of the user's playlists.
   async showPlaylist(id) {
     const pl = this.playlists.find((p) => p.id === id);
     if (!pl) return;
@@ -184,6 +201,7 @@ class App {
     await this.pages.playlist.show(pl);
   }
 
+  // Search field: filters library pages; typing elsewhere switches to the track list.
   bindSearch() {
     const input = $('#search');
     input.addEventListener('input', debounce(() => {
@@ -197,17 +215,20 @@ class App {
     }, 250));
   }
 
+  // Shows the name of an inserted disc in the sidebar.
   onDrivesChanged(drives) {
     const loaded = drives.find((d) => !['empty', 'unknown', 'data'].includes(d.disc_type));
     $('#nav-disc span').textContent = loaded ? (loaded.label || loaded.type_label) : 'Disc-Laufwerk';
   }
 
-  // ------------------------------------------------------------ Mediathek
+  // ------------------------------------------------------------ media library
+  // Reloads the visible library page (e.g. after a scan or a change of settings).
   async refreshLibrary() {
     if (LIBRARY_PAGES.has(this.currentPage)) await this.pages[this.currentPage].refresh().catch(() => {});
     if (this.currentPage === 'playlist') await this.pages.playlist.refresh().catch(() => {});
   }
 
+  // Adds folders to the library (the backend starts a scan for new folders).
   async addLibraryFolder() {
     const paths = await window.native.openDialog({ directory: true, title: 'Ordner zur Mediathek hinzufügen' });
     if (!paths.length) return;
@@ -215,6 +236,7 @@ class App {
     this.state = await api.post('/api/settings', { values: { library_folders: folders } });
   }
 
+  // Progress display of library scans in the sidebar.
   bindScanEvents() {
     const box = $('#scan-status');
     const text = $('#scan-text');
@@ -233,9 +255,10 @@ class App {
     if (this.state.scanning) { box.hidden = false; text.textContent = 'Mediathek wird aktualisiert …'; }
   }
 
-  // ------------------------------------------------------------ Mitschnitte
+  // ------------------------------------------------------------ recordings
+  // Keeps the list of running recordings up to date from the backend events.
   bindRecordings() {
-    this.recordings = new Map();          // Job-ID → { job, sourceUrl }
+    this.recordings = new Map();          // job ID → { job, sourceUrl }
     const update = (job) => {
       const entry = this.recordings.get(job.id) || { sourceUrl: job.url };
       entry.job = job;
@@ -259,9 +282,11 @@ class App {
       const id = e.target.closest('[data-stop]')?.dataset.stop;
       if (id) api.post('/api/record/stop', { id }).catch((err) => toast(err.message, true));
     });
+    // Recordings that were already running when the UI was (re)loaded
     api.get('/api/record').then((jobs) => jobs.filter((j) => j.status === 'recording').forEach(update)).catch(() => {});
   }
 
+  // Running recording of a station (by its URL) or null.
   recordingFor(url) {
     if (!this.recordings) return null;
     for (const { job, sourceUrl } of this.recordings.values()) {
@@ -270,6 +295,7 @@ class App {
     return null;
   }
 
+  // List of running recordings with stop buttons (sidebar).
   renderRecordings() {
     const box = $('#recordings');
     const jobs = [...this.recordings.values()].map((e) => e.job).filter((j) => j.status === 'recording');
@@ -280,6 +306,7 @@ class App {
     this.bar.updateRecord();
   }
 
+  // Starts or stops recording the current radio/TV station (button in the player bar, key R).
   async toggleRecording() {
     const item = this.player.current;
     if (!item || !['radio', 'tv', 'stream'].includes(item.kind)) {
@@ -304,7 +331,8 @@ class App {
     }
   }
 
-  // ------------------------------------------------------------ Wiedergabelisten
+  // ------------------------------------------------------------ playlists
+  // Reloads the playlists in the sidebar.
   async refreshPlaylists() {
     this.playlists = await api.get('/api/playlists');
     $('#nav-playlists').innerHTML = this.playlists.map((p) => `<div class="nav-item" data-playlist="${p.id}" title="${p.count} Titel">
@@ -313,6 +341,7 @@ class App {
     this.markNav();
   }
 
+  // Asks for a name and creates a playlist (optionally with tracks); returns its ID.
   async newPlaylist(ids = []) {
     const name = await prompt('Neue Wiedergabeliste', 'Name:');
     if (!name) return null;
@@ -322,6 +351,7 @@ class App {
     return res.id;
   }
 
+  // Adds tracks to a playlist; -1 creates a new one.
   async addToPlaylist(ids, playlistId) {
     if (playlistId === -1) { await this.newPlaylist(ids); return; }
     await api.post(`/api/playlists/${playlistId}/add`, { ids });
@@ -330,6 +360,7 @@ class App {
     toast(`${ids.length} Titel zur Wiedergabeliste hinzugefügt.`);
   }
 
+  // Renames a playlist.
   async renamePlaylist(id) {
     const pl = this.playlists.find((p) => p.id === id);
     const name = await prompt('Wiedergabeliste umbenennen', 'Name:', pl?.name || '');
@@ -339,6 +370,7 @@ class App {
     if (this.currentPlaylist?.id === id) { this.currentPlaylist = this.playlists.find((p) => p.id === id); this.pages.playlist.show(this.currentPlaylist); }
   }
 
+  // Deletes a playlist after confirmation (the files are kept).
   async deletePlaylist(id) {
     if (!await confirmDialog('Wiedergabeliste löschen', 'Soll die Wiedergabeliste gelöscht werden? Die Dateien bleiben erhalten.', 'Löschen')) return;
     await api.post(`/api/playlists/${id}/delete`);
@@ -346,6 +378,7 @@ class App {
     if (this.currentPage === 'playlist' && this.currentPlaylist?.id === id) this.showPage('songs');
   }
 
+  // Exports a playlist as M3U file.
   async exportPlaylist(id) {
     const pl = this.playlists.find((p) => p.id === id);
     const path = await window.native.saveDialog({ title: 'Als M3U exportieren', defaultPath: `${pl?.name || 'Wiedergabeliste'}.m3u`,
@@ -355,7 +388,9 @@ class App {
     toast('Wiedergabeliste exportiert.');
   }
 
-  // ------------------------------------------------------------ Kontextmenü für Titel
+  // ------------------------------------------------------------ context menu for tracks
+  // Context menu for library rows; `extra` replaces the "remove from library" entry
+  // (used by playlist pages for "remove from playlist").
   trackMenu(rows, e, extra = []) {
     const items = rows.map((r) => r.item);
     const ids = rows.map((r) => r.id).filter((x) => x != null);
@@ -377,7 +412,8 @@ class App {
     ], e.clientX, e.clientY);
   }
 
-  // ------------------------------------------------------------ Öffnen
+  // ------------------------------------------------------------ opening
+  // Opens files, folders, playlists or URLs and plays them.
   async openPaths(paths) {
     try {
       const items = await api.post('/api/open', { paths });
@@ -386,6 +422,7 @@ class App {
     } catch (err) { toast(err.message, true); }
   }
 
+  // "Dateien öffnen" (open files) dialog.
   async openFiles() {
     const paths = await window.native.openDialog({
       multiple: true, title: 'Dateien öffnen',
@@ -398,17 +435,20 @@ class App {
     if (paths.length) this.openPaths(paths);
   }
 
+  // Plays all media of a folder.
   async openFolder() {
     const paths = await window.native.openDialog({ directory: true, title: 'Ordner abspielen' });
     if (paths.length) this.openPaths(paths);
   }
 
+  // Plays a stream or file URL entered by the user.
   async openUrl() {
     const url = await prompt('Adresse öffnen', 'URL eines Streams (Radio, TV, HLS/m3u8, Video-Datei):', '', 'https://…');
     if (url) this.openPaths([url]);
   }
 
-  // ------------------------------------------------------------ Vollbild
+  // ------------------------------------------------------------ full screen
+  // Full screen shows the "now playing" page with auto-hiding controls.
   async toggleFullscreen(force) {
     const on = force ?? !document.body.classList.contains('fullscreen');
     if (on && this.currentPage !== 'now') await this.showPage('now');
@@ -419,6 +459,7 @@ class App {
     if (on) this.armIdle();
   }
 
+  // Hides cursor and controls after 2.5 s without mouse movement (full screen only).
   armIdle() {
     clearTimeout(this.idleTimer);
     document.body.classList.remove('idle');
@@ -428,18 +469,44 @@ class App {
     }, 2500);
   }
 
-  // ------------------------------------------------------------ Eingaben
+  // ------------------------------------------------------------ input
+  // Keyboard shortcuts of the player (not while typing or while a dialog is open):
+  // Space play/pause, ←/→ seek 10 s, M mute, F full screen, P picture-in-picture,
+  // R record, Escape leave full screen.
   bindKeys() {
     document.addEventListener('mousemove', () => this.armIdle());
     document.addEventListener('keydown', (e) => {
       if (e.target.closest('input, select, textarea') || document.querySelector('.modal-back')) return;
       const p = this.player;
       const key = e.key;
-      if (key === ' ') { e.preventDefault(); p.playPause(); } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) { p.seekRelative(10); } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) { p.seekRelative(-10); } else if (key === 'm' || key === 'M') { p.toggleMute(); } else if (key === 'f' || key === 'F') { this.toggleFullscreen(); } else if (key === 'p' || key === 'P') { p.togglePip(); } else if (key === 'r' || key === 'R') { this.toggleRecording(); } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) { this.toggleFullscreen(false); } else return;
+      // Shortcuts with Ctrl/Cmd/Alt belong to the menu (e.g. Ctrl+F = search, Ctrl+R = repeat);
+      // earlier versions also triggered the single-letter action (full screen, recording …).
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (key === ' ' && plain) {
+        e.preventDefault();
+        p.playPause();
+      } else if (key === 'ArrowRight' && !e.ctrlKey && !e.metaKey) {
+        p.seekRelative(10);
+      } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) {
+        p.seekRelative(-10);
+      } else if ((key === 'm' || key === 'M') && plain) {
+        p.toggleMute();
+      } else if ((key === 'f' || key === 'F') && plain) {
+        this.toggleFullscreen();
+      } else if ((key === 'p' || key === 'P') && plain) {
+        p.togglePip();
+      } else if ((key === 'r' || key === 'R') && plain) {
+        this.toggleRecording();
+      } else if (key === 'Escape' && document.body.classList.contains('fullscreen')) {
+        this.toggleFullscreen(false);
+      } else {
+        return;
+      }
       this.armIdle();
     });
   }
 
+  // Commands from the application menu, media keys and file associations (main process).
   bindNative() {
     const p = this.player;
     const commands = {
@@ -459,6 +526,7 @@ class App {
       else commands[cmd]?.();
     });
     window.native.on('open-paths', (paths) => this.openPaths(paths));
+    // Full screen left via the window manager (e.g. macOS green button): sync the UI
     window.native.on('window:fullscreen', (on) => {
       if (!on && document.body.classList.contains('fullscreen')) {
         document.body.classList.remove('fullscreen', 'idle');
@@ -471,6 +539,7 @@ class App {
     }));
   }
 
+  // Files, folders or URLs dropped anywhere onto the window are played.
   bindDragDrop() {
     document.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
     document.addEventListener('drop', (e) => {
@@ -482,6 +551,7 @@ class App {
     });
   }
 
+  // "Über Mediaverse" (about) dialog with the versions of the components.
   async about() {
     const info = await window.native.appInfo();
     modal({
@@ -489,12 +559,13 @@ class App {
       body: h(`<div><img src="img/icon-256.png" alt="" width="96" height="96" style="float:left;margin:0 16px 8px 0">
         <p><b>Mediaverse ${esc(info.version)}</b><br>Media-Player für Windows, macOS und Linux.</p>
         <p class="hint">Oberfläche: Electron ${esc(info.electron)} (Chromium ${esc(info.chrome)}) · Wiedergabe: libmpv ·
-        Backend: Python ${esc(this.state.version)}<br>CD-Daten: MusicBrainz · Radio: radio-browser.info · TV: iptv-org</p></div>`),
+        Backend: Python ${esc(this.state.python || '')}<br>CD-Daten: MusicBrainz · Radio: radio-browser.info · TV: iptv-org</p></div>`),
       buttons: [{ label: 'OK', primary: true }],
     });
   }
 }
 
+// The single App instance (also referenced by ctx() for its live getters)
 const app = new App();
 window.addEventListener('DOMContentLoaded', () => {
   app.start().catch((err) => {

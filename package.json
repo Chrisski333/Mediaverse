@@ -1,7 +1,7 @@
 {
   "name": "mediaverse",
   "productName": "Mediaverse",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Plattformübergreifender Media-Player für Musik, Videos, CDs, DVDs, Blu-rays, Radio und TV",
   "homepage": "https://github.com/Chrisski333/Mediaverse",
   "repository": {
@@ -16,12 +16,12 @@
     "test:e2e": "node tests/e2e/smoke.js"
   },
   "dependencies": {
-    "hls.js": "1.5.17"
+    "hls.js": "1.7.4"
   },
   "devDependencies": {
-    "electron": "38.8.6",
-    "electron-builder": "25.1.8",
-    "playwright": "1.63.0"
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "playwright": "1.65.2"
   },
   "build": {
     "appId": "org.mediaverse.app",

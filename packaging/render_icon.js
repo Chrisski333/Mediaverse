@@ -1,4 +1,4 @@
-// Rendert assets/icon.svg zu PNG-Dateien (node packaging/render_icon.js).
+// Renders assets/icon.svg to PNG files (node packaging/render_icon.js).
 'use strict';
 
 const { chromium } = require('playwright');

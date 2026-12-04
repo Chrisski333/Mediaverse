@@ -1,6 +1,6 @@
-// End-to-End-Test der Electron-App mit Playwright.
-//   node tests/e2e/smoke.js            (benötigt ffmpeg, libmpv, Python-Abhängigkeiten)
-// Optional: SCREENSHOT_DIR=/pfad für Bildschirmfotos aller Seiten.
+// End-to-end test of the Electron app with Playwright.
+//   node tests/e2e/smoke.js            (needs ffmpeg, libmpv and the Python dependencies)
+// Optional: SCREENSHOT_DIR=/path for screenshots of all pages.
 'use strict';
 
 const { _electron: electron } = require('playwright');
@@ -28,39 +28,42 @@ function makeMedia(dir) {
       '-metadata', `track=${i + 1}`, '-metadata', 'date=2024', '-metadata', 'genre=Pop',
       path.join(music, `0${i + 1} ${title}.mp3`)]);
   });
-  // MKV mit MPEG-4 + AC3 + Untertitel → muss umgewandelt werden
+  // MKV with MPEG-4 + AC3 + subtitles → must be converted
   const srt = path.join(dir, 'sub.srt');
   fs.writeFileSync(srt, '1\n00:00:00,500 --> 00:00:20,000\nUntertitel-Test\n');
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:d=20:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=20',
     '-i', srt, '-map', '0', '-map', '1', '-map', '2', '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'ac3', '-c:s', 'srt',
     path.join(videos, 'Umwandlung.mkv')]);
-  // MP4 mit H.264 + AAC → direkte Wiedergabe in Chromium
+  // MP4 with H.264 + AAC → direct playback in Chromium
   ffmpeg(['-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=25', '-f', 'lavfi', '-i', 'sine=frequency=700:duration=20',
     '-t', '20', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
     path.join(videos, 'Direkt.mp4')]);
-  // HLS-Live-Stream (wie bei TV-Sendern) und MP3-Stream (wie beim Radio)
+  // HLS live stream (like TV stations) and MP3 stream (like radio)
   const hls = path.join(dir, '..', 'streams');
   fs.mkdirSync(hls);
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=640x360:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=30',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '50', '-c:a', 'aac', '-shortest',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'live.m3u8')]);
   ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=600:duration=60', '-ac', '2', '-b:a', '128k', path.join(hls, 'radio.mp3')]);
-  // Testseiten wie in einer Mediathek: Video bzw. Podcast eingebettet
+  // Test pages like a broadcaster library: embedded video or podcast
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=20:r=25', '-f', 'lavfi', '-i', 'sine=frequency=520:duration=20',
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(hls, 'sendung.mp4')]);
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
+    // faststart: index (moov) at the beginning like real library downloads – the test server
+    // does not support range requests, so an index at the end could not be read
+    '-movflags', '+faststart', path.join(hls, 'sendung.mp4')]);
   ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=30', '-c:a', 'libmp3lame', path.join(hls, 'folge.mp3')]);
   fs.writeFileSync(path.join(hls, 'sendung.html'), '<html><head><title>Testsendung</title></head><body>'
     + '<h1>Testsendung</h1><video controls src="sendung.mp4"></video></body></html>');
   fs.writeFileSync(path.join(hls, 'podcast.html'), '<html><head><title>Podcastfolge</title></head><body>'
     + '<h1>Podcastfolge</h1><audio controls src="folge.mp3"></audio></body></html>');
-  // HLS nur mit Ton (z. B. Radiosender in einer TV-Liste)
+  // HLS with audio only (e.g. a radio station in a TV list)
   ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:duration=30', '-c:a', 'aac', '-f', 'hls', '-hls_time', '2',
     '-hls_playlist_type', 'vod', path.join(hls, 'nurton.m3u8')]);
-  // HLS mit MPEG-2-Video und MP2-Ton (wie bei manchen TV-Sendern) – kann Chromium nicht dekodieren
+  // HLS with MPEG-2 video and MP2 audio (like some TV stations) – Chromium cannot decode it
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=30',
     '-c:v', 'mpeg2video', '-b:v', '3M', '-g', '25', '-c:a', 'mp2', '-shortest',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'mpeg2.m3u8')]);
-  // Video-DVD (VIDEO_TS) mit 3 Kapiteln, falls dvdauthor installiert ist
+  // Video DVD (VIDEO_TS) with 3 chapters, if dvdauthor is installed
   try {
     const dvd = path.join(dir, '..', 'dvd');
     fs.mkdirSync(dvd);
@@ -70,11 +73,11 @@ function makeMedia(dir) {
       <video format="pal" aspect="16:9"/><pgc><vob file="${path.join(dvd, 'film.mpg')}" chapters="0,0:10,0:20"/></pgc>
       </titles></titleset></dvdauthor>`);
     execFileSync('dvdauthor', ['-x', path.join(dvd, 'dvd.xml')], { stdio: 'ignore', env: { ...process.env, VIDEO_FORMAT: 'PAL' } });
-  } catch (_) { /* dvdauthor fehlt → DVD-Test wird übersprungen */ }
+  } catch (_) { /* dvdauthor missing → the DVD test is skipped */ }
   return dir;
 }
 
-// Simulierte Audio-CD mit vielen Titeln (AIFF-Dateien + .TOC.plist wie unter macOS)
+// Simulated audio CD with many tracks (AIFF files + .TOC.plist as on macOS)
 function makeCd(dir, count = 30) {
   fs.mkdirSync(dir, { recursive: true });
   const tracks = [];
@@ -99,7 +102,7 @@ function serve(dir) {
     let name = path.basename(decodeURIComponent(req.url.split('?')[0]));
     const host = `http://${req.headers.host}`;
     if (name === 'mvw') {
-      // Nachbildung der MediathekViewWeb-Suche
+      // Imitation of the MediathekViewWeb search
       let body = '';
       req.on('data', (c) => { body += c; });
       req.on('end', () => {
@@ -112,20 +115,20 @@ function serve(dir) {
       return;
     }
     if (name === 'lineup.json') {
-      // Nachbildung eines HDHomeRun-Netzwerktuners
+      // Imitation of an HDHomeRun network tuner
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify([{ GuideNumber: '1', GuideName: 'Antennen-TV HD', URL: `${host}/live.m3u8` },
         { GuideNumber: '2', GuideName: 'Bezahlsender', URL: `${host}/live.m3u8`, DRM: 1 }]));
       return;
     }
-    // Wie strenge Sender-CDNs: Adresse ohne .m3u8-Endung, nur Browser-Anfragen (Sec-Fetch-*) erlaubt
+    // Like strict broadcaster CDNs: address without .m3u8 extension, only browser requests (Sec-Fetch-*) allowed
     if (name === 'sender-live' || req.url.includes('/cdn/')) {
       if (!req.headers['sec-fetch-mode']) { res.writeHead(403); res.end(); return; }
       if (name === 'sender-live') name = 'live.m3u8';
     }
     const file = path.join(dir, name);
     if (name === 'radio.mp3' && fs.existsSync(file)) {
-      // wie ein Live-Radiosender: Daten in Echtzeit (~128 kbit/s) ausliefern
+      // like a live radio station: deliver the data in real time (~128 kbit/s)
       res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
       const data = fs.readFileSync(file);
       let pos = 0;
@@ -138,7 +141,7 @@ function serve(dir) {
       return;
     }
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-    // /nocors/…: wie viele Sender-CDNs ohne CORS-Freigabe
+    // /nocors/…: like many broadcaster CDNs without CORS headers
     const cors = req.url.startsWith('/nocors/') ? {} : { 'Access-Control-Allow-Origin': '*' };
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', ...cors });
     fs.createReadStream(file).pipe(res);
@@ -162,14 +165,14 @@ async function main() {
     welle_cli_path: path.join(ROOT, 'tests', 'fixtures', 'fake_welle_cli.py'),
   }));
 
-  // Testserver für Streams, Mediathek-Suche und Netzwerk-Tuner (vor dem App-Start: Adresse für die Umgebung)
+  // Test server for streams, library search and network tuner (started before the app: its address goes into the environment)
   const server = await serve(path.join(media, '..', 'streams'));
   const base = `http://127.0.0.1:${server.address().port}`;
   const cdDir = makeCd(path.join(tmp, 'cd'));
   const ripDir = path.join(tmp, 'rips');
   const recDir = path.join(tmp, 'mitschnitte');
   const app = await electron.launch({
-    // E2E_EXECUTABLE: fertig gebaute App testen (z. B. dist/linux-unpacked/mediaverse)
+    // E2E_EXECUTABLE: test a packaged app (e.g. dist/linux-unpacked/mediaverse)
     executablePath: process.env.E2E_EXECUTABLE || require(path.join(ROOT, 'node_modules', 'electron')),
     args: process.env.E2E_EXECUTABLE ? ['--no-sandbox'] : [ROOT, '--no-sandbox'],
     cwd: ROOT,
@@ -409,7 +412,7 @@ ${base}/nurton.m3u8
     await win.click('#playerbar [data-a="pip"]');
     await win.waitForFunction(() => !!document.pictureInPictureElement, null, { timeout: 10000 });
     check(true, 'TV-Sender im Bild-in-Bild-Fenster');
-    // Senderwechsel aus der Senderliste, während das Bild-in-Bild-Fenster offen ist
+    // Change station from the station list while the picture-in-picture window is open
     await nav('tv');
     await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Test Eins") .c-name');
     await win.waitForFunction(() => {
@@ -418,7 +421,7 @@ ${base}/nurton.m3u8
     }, null, { timeout: 60000 });
     await win.waitForTimeout(1000);
     check(await win.evaluate(() => !!document.pictureInPictureElement), 'Bild-in-Bild bleibt beim Senderwechsel offen');
-    // Spulen in der Umwandlung (neue Quelle) bei offenem Bild-in-Bild-Fenster
+    // Seek during conversion (new source) while the picture-in-picture window is open
     await win.click('#playerbar [data-a="pip"]');
     await win.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 10000 });
     await win.click('#playerbar [data-a="stop"]');
@@ -524,7 +527,7 @@ ${base}/nurton.m3u8
       await win.waitForFunction(() => {
         const t = Number(document.querySelector('#seek').value);
         const v = document.querySelector('.np-video video');
-        return t >= 11.5 && t < 18 && v.currentTime > 1 && !v.paused;   // läuft ab Kapitel 2 weiter
+        return t >= 11.5 && t < 18 && v.currentTime > 1 && !v.paused;   // continues from chapter 2
       }, null, { timeout: 30000 });
       check(true, 'Kapitelsprung auf der DVD');
       check(await pipOn(), 'Bild-in-Bild bleibt beim Kapitelsprung offen');
@@ -553,7 +556,7 @@ ${base}/nurton.m3u8
     await win.waitForFunction(() => document.querySelector('.pb-title').textContent === 'Titel 3', null, { timeout: 15000 });
     check(true, 'CD-Titel wird abgespielt');
     await win.click('#playerbar [data-a="stop"]');
-    // nur Titel 1 und 2 rippen
+    // rip tracks 1 and 2 only
     await win.evaluate(() => {
       document.querySelectorAll('.cd-table input[data-sel]').forEach((c) => {
         if (Number(c.dataset.sel) > 2 && c.checked) c.click();
@@ -591,7 +594,7 @@ ${base}/nurton.m3u8
     check(true, 'Wiedergabeliste angelegt und befüllt');
     await shot('12-wiedergabeliste');
 
-    // Menübefehl wie aus dem Anwendungsmenü auslösen
+    // Trigger a menu command as if from the application menu
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'settings'));
     await win.waitForSelector('.modal');
     await shot('13-einstellungen');
@@ -609,7 +612,7 @@ ${base}/nurton.m3u8
     try {
       const logText = fs.readFileSync(path.join(home, 'mediaverse.log'), 'utf8').split('\n').slice(-25).join('\n');
       console.error('Fehlerprotokoll (Ende):\n' + logText.replace(/token=[^&\s]+/g, 'token=…'));
-    } catch { /* kein Protokoll */ }
+    } catch { /* no log */ }
     if (process.env.E2E_DEBUG) {
       const info = await win.evaluate(() => window.native.backendInfo());
       const t0 = Date.now();

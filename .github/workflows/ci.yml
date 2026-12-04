@@ -1,3 +1,6 @@
+# Continuous integration: backend tests on all platforms, end-to-end test of the app,
+# packages for tags (v*) and a GitHub release with the packages and the release notes
+# from docs/release-notes/<tag>.md.
 name: CI
 
 on:
@@ -13,6 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          # Oldest supported Python version (requires-python >= 3.10 in pyproject.toml)
+          - os: ubuntu-latest
+            python: "3.10"
     runs-on: ${{ matrix.os }}
     steps:
       - name: Quellcode holen (SHA-256-Repository)
@@ -20,16 +28,16 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
-          # actions/checkout unterstützt keine SHA-256-Repositories
+          # actions/checkout does not support SHA-256 repositories
           git init -q --object-format=sha256 .
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
             "https://github.com/${{ github.repository }}" "${{ github.ref }}"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Systempakete (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg
@@ -47,19 +55,19 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
-          # actions/checkout unterstützt keine SHA-256-Repositories
+          # actions/checkout does not support SHA-256 repositories
           git init -q --object-format=sha256 .
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
             "https://github.com/${{ github.repository }}" "${{ github.ref }}"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
       - name: Systempakete
         run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg xvfb dvdauthor
@@ -84,19 +92,19 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
-          # actions/checkout unterstützt keine SHA-256-Repositories
+          # actions/checkout does not support SHA-256 repositories
           git init -q --object-format=sha256 .
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 \
             "https://github.com/${{ github.repository }}" "${{ github.ref }}"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
       - name: libmpv (Linux)
         if: runner.os == 'Linux'
@@ -111,7 +119,7 @@ jobs:
           LIBMPV_URL: ${{ vars.LIBMPV_WINDOWS_URL }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Standard: neueste libmpv-Entwicklerdateien von shinchiro/mpv-winbuild-cmake
+          # Default: newest libmpv developer files from shinchiro/mpv-winbuild-cmake
           if (-not $env:LIBMPV_URL) {
             $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" `
               -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "mediaverse-ci" }
@@ -131,7 +139,7 @@ jobs:
         run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mediaverse-${{ runner.os }}
           path: |
@@ -148,7 +156,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Release-Notizen holen
@@ -165,7 +173,7 @@ jobs:
             -o -name '*.AppImage' -o -name '*.deb' \))
           printf '%s\n' "${files[@]}"
           if gh release view "$GITHUB_REF_NAME" --repo "${{ github.repository }}" > /dev/null 2>&1; then
-            # Release wurde bereits (z. B. auf der GitHub-Webseite) angelegt → nur Pakete anhängen
+            # The release already exists (e.g. created on the GitHub website) → only attach the packages
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "${{ github.repository }}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" --repo "${{ github.repository }}" \

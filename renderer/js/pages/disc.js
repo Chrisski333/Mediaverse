@@ -1,4 +1,7 @@
-// Optische Medien: DVD/Blu-ray abspielen, Audio-CD abspielen und rippen.
+// Optical media: play DVD/Blu-ray, play and rip audio CDs.
+//
+// The drive list is polled every 5 s while the page is visible (not while ripping).
+// DVD/Blu-ray folders and ISO images can be opened like a disc ("fromFolder").
 import * as api from '../api.js';
 import { VirtualTable, coverHtml, emptyState, loadingState, pageHeader, toast } from '../components.js';
 import { icon } from '../icons.js';
@@ -7,10 +10,10 @@ import { esc, formatDuration, h } from '../util.js';
 export class DiscPage {
   constructor(ctx) {
     this.ctx = ctx;
-    this.drives = [];
-    this.drive = null;
-    this.cd = null;
-    this.ripping = false;
+    this.drives = [];         // drives reported by /api/discs
+    this.drive = null;        // selected drive (or opened folder/image)
+    this.cd = null;           // table of contents + metadata of an audio CD (editable)
+    this.ripping = false;     // a rip of this page is running
     this.pollTimer = null;
     this.el = h('<section class="page"></section>');
     this.header = pageHeader('Disc', 'CDs, DVDs und Blu-rays abspielen und CDs rippen');
@@ -22,6 +25,7 @@ export class DiscPage {
     this.body = h('<div class="page"></div>');
     this.el.append(this.header.el, this.body);
 
+    // Rip progress comes from the backend as events
     api.on('rip.progress', (d) => this.onRipProgress(d));
     api.on('rip.finished', (d) => this.onRipFinished(d));
   }
@@ -31,11 +35,14 @@ export class DiscPage {
     return this.loadDrives(!this.drives.length);
   }
 
+  // Stop polling while the page is hidden.
   onHide() { clearInterval(this.pollTimer); this.pollTimer = null; }
 
+  // Reloads the drives; without `force` the view is only rebuilt when a disc changed.
   async loadDrives(force) {
     let drives;
     try { drives = await api.get('/api/discs'); } catch (err) { toast(err.message, true); return; }
+    // Signature of the drive list: only device, disc type and label matter
     const sig = (list) => JSON.stringify(list.map((d) => [d.device, d.disc_type, d.label]));
     if (!force && sig(drives) === sig(this.drives)) return;
     const prev = this.drive?.device;
@@ -51,6 +58,7 @@ export class DiscPage {
 
   setBody(node) { this.body.innerHTML = ''; this.body.append(node); }
 
+  // Shows the content of a drive depending on the disc type.
   async showDrive(drive) {
     if (this.ripping) return;
     this.drive = drive;
@@ -77,6 +85,7 @@ export class DiscPage {
     }
   }
 
+  // Opens a DVD/Blu-ray folder (VIDEO_TS/BDMV) or an ISO image like a disc.
   async openFolder(directory) {
     const paths = await window.native.openDialog(directory
       ? { directory: true, title: 'DVD- oder Blu-ray-Ordner öffnen' }
@@ -91,6 +100,7 @@ export class DiscPage {
     }
   }
 
+  // Ejects the disc and reloads the drive list shortly afterwards.
   async eject() {
     if (!this.drive || this.ripping || this.drive.fromFolder) return;
     await api.post('/api/discs/eject', { device: this.drive.device }).catch((e) => toast(e.message, true));
@@ -98,6 +108,7 @@ export class DiscPage {
   }
 
   // ------------------------------------------------------------ DVD / Blu-ray
+  // Panel with title selection; the main title is chosen automatically by libmpv.
   showVideoDisc(drive) {
     const el = h(`<div class="disc-panel"><div class="disc-top">${coverHtml(null, 'disc')}
       <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px">
@@ -119,7 +130,8 @@ export class DiscPage {
     this.setBody(el);
   }
 
-  // ------------------------------------------------------------ Audio-CD
+  // ------------------------------------------------------------ audio CD
+  // Editable album/track data, track table with selection and the rip settings.
   showCd() {
     const cd = this.cd;
     const st = this.ctx.state;
@@ -167,6 +179,7 @@ export class DiscPage {
     for (const t of cd.tracks) t.selected = t.selected ?? true;
     table.setRows(cd.tracks);
     this.table = table;
+    // Edits in the table are written straight into this.cd (used for playing and ripping)
     table.el.addEventListener('input', (e) => {
       const t = e.target;
       const n = Number(t.dataset.t || t.dataset.ar || t.dataset.sel);
@@ -187,6 +200,7 @@ export class DiscPage {
       if (a === 'browse') this.browse();
       if (a === 'rip') this.rip();
     });
+    // Several MusicBrainz releases match the disc: let the user pick one
     el.querySelector('[data-a="release"]').addEventListener('change', async (e) => {
       try {
         this.cd = await api.post('/api/cd/release', { device: this.drive.device, index: Number(e.target.value) });
@@ -197,17 +211,20 @@ export class DiscPage {
     this.setBody(el);
   }
 
+  // Page subtitle with number of tracks, total length and disc ID.
   subtitle() {
     const cd = this.cd;
     this.header.setSub(`Audio-CD · ${cd.tracks.length} Titel · ${formatDuration(cd.total_duration)} · Disc-ID ${cd.disc_id}`);
   }
 
+  // Lossless formats (FLAC, WAV …) have no quality setting.
   updateQuality() {
     const fmt = this.cdEl.querySelector('[data-r="format"]').value;
     const lossless = this.ctx.state.rip_formats.find((f) => f.key === fmt)?.lossless;
     this.cdEl.querySelector('[data-r="quality"]').disabled = !!lossless;
   }
 
+  // Release selection is only shown when there is more than one candidate.
   updateReleases() {
     const sel = this.cdEl.querySelector('[data-a="release"]');
     const rel = this.cd.releases || [];
@@ -215,6 +232,7 @@ export class DiscPage {
     sel.innerHTML = rel.map((r, i) => `<option value="${i}">${esc(r.title)} (${esc([r.country, (r.date || '').slice(0, 4)].filter(Boolean).join(' · '))})</option>`).join('');
   }
 
+  // The user's edits in the format the backend expects for playing and ripping.
   edits() {
     const cd = this.cd;
     return {
@@ -223,6 +241,7 @@ export class DiscPage {
     };
   }
 
+  // Plays the CD starting at track `index` (the backend builds the queue items).
   async play(index) {
     try {
       const items = await api.post('/api/cd/items', { device: this.drive.device, edits: this.edits() });
@@ -230,6 +249,7 @@ export class DiscPage {
     } catch (err) { toast(err.message, true); }
   }
 
+  // Looks the disc up at MusicBrainz; the track selection is kept.
   async lookup() {
     const btn = this.cdEl?.querySelector('[data-a="lookup"]');
     if (btn) { btn.disabled = true; btn.textContent = 'Suche …'; }
@@ -252,14 +272,16 @@ export class DiscPage {
     }
   }
 
+  // Chooses the rip target folder.
   async browse() {
     const input = this.cdEl.querySelector('[data-r="folder"]');
     const paths = await window.native.openDialog({ directory: true, title: 'Zielordner wählen', defaultPath: input.value });
     if (paths.length) input.value = paths[0];
   }
 
+  // Starts ripping the selected tracks; while ripping the same button cancels.
   async rip() {
-    if (this.ripping) { api.post('/api/cd/rip/cancel'); return; }
+    if (this.ripping) { api.post('/api/cd/rip/cancel').catch((e) => toast(e.message, true)); return; }
     const r = (k) => this.cdEl.querySelector(`[data-r="${k}"]`).value;
     const tracks = this.cd.tracks.filter((t) => t.selected).map((t) => t.number);
     if (!tracks.length) { toast('Keine Titel ausgewählt.', true); return; }
@@ -268,6 +290,7 @@ export class DiscPage {
         device: this.drive.device, tracks, format: r('format'), quality: r('quality'), folder: r('folder'),
         template: r('template'), edits: this.edits(),
       });
+      // The backend stores the rip settings; keep the local copy in sync
       Object.assign(this.ctx.state.settings, { rip_format: r('format'), rip_quality: r('quality'),
         rip_folder: r('folder'), rip_template: r('template') });
       this.ripping = true;
@@ -276,12 +299,14 @@ export class DiscPage {
     } catch (err) { toast(err.message, true); }
   }
 
+  // Progress over all tracks (index = finished tracks, fraction = current track).
   onRipProgress(d) {
     if (!this.cdEl) return;
     this.cdEl.querySelector('progress').value = Math.round(((d.index + d.fraction) / Math.max(1, d.total)) * 1000);
     this.cdEl.querySelector('.rip-status').textContent = `Rippe ${d.index + 1}/${d.total} – Titel ${d.number}: ${d.title}`;
   }
 
+  // Rip finished, cancelled or failed; the ripped files are added to the library.
   onRipFinished(d) {
     this.ripping = false;
     if (this.cdEl) {
