@@ -62,7 +62,9 @@
       ],
       "category": "AudioVideo",
       "desktop": {
-        "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
+        "entry": {
+          "MimeType": "audio/mpeg;audio/mp4;audio/flac;audio/ogg;audio/x-wav;video/mp4;video/x-matroska;video/webm;video/x-msvideo;x-content/audio-cdda;x-content/video-dvd;x-content/video-bluray;"
+        }
       },
       "maintainer": "Mediaverse",
       "icon": "assets/icon.png"
