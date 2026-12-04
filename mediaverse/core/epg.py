@@ -1,10 +1,10 @@
-"""Elektronischer Programmführer (EPG) im XMLTV-Format.
+"""Electronic programme guide (EPG) in XMLTV format.
 
-* Quellen: XMLTV-Dateien (auch .gz) – Standardquellen pro Land, Adressen aus M3U-Listen
-  (``#EXTM3U x-tvg-url="…"``) und eigene Adressen aus den Einstellungen.
-* Zuordnung Sender ↔ EPG-Kanal über die Kanal-ID (tvg-id) oder den Sendernamen.
-* Nur ein Zeitfenster (2 Stunden zurück bis 36 Stunden voraus) wird gehalten und als
-  JSON zwischengespeichert, damit auch große Dateien wenig Speicher benötigen.
+* Sources: XMLTV files (also .gz) – default sources per country, addresses from M3U
+  lists (``#EXTM3U x-tvg-url="…"``) and custom addresses from the settings.
+* Station ↔ EPG channel mapping via the channel ID (tvg-id) or the station name.
+* Only a time window (2 hours back to 36 hours ahead) is kept and cached as JSON,
+  so that even large files need little memory.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import io
 import json
 import threading
 import time
-import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -23,10 +22,10 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from mediaverse.core import net
-from mediaverse.core.streams import USER_AGENT, name_tokens, normalize_name
+from mediaverse.core.streams import name_tokens, normalize_name
 
-# Freie XMLTV-Sammlungen der Community (epgshare01). Weitere Quellen lassen sich in den
-# Einstellungen ergänzen; M3U-Listen mit x-tvg-url bringen ihre Quelle selbst mit.
+# Free XMLTV collections of the community (epgshare01). More sources can be added in
+# the settings; M3U lists with x-tvg-url bring their own source.
 DEFAULT_SOURCES: dict[str, list[str]] = {
     "de": ["https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz"],
     "uk": ["https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"],
@@ -35,14 +34,17 @@ DEFAULT_SOURCES: dict[str, list[str]] = {
     "ch": ["https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz"],
 }
 
-PAST_WINDOW = 2 * 3600
-FUTURE_WINDOW = 36 * 3600
-MAX_AGE = 12 * 3600           # nach 12 Stunden neu laden
+PAST_WINDOW = 2 * 3600        # keep programmes that ended up to 2 hours ago
+FUTURE_WINDOW = 36 * 3600     # … and those starting within the next 36 hours
+MAX_AGE = 12 * 3600           # reload after 12 hours
+# Country suffixes of channel IDs and names ("DasErste.de", "BBC One UK")
 _COUNTRY_SUFFIXES = ("de", "uk", "ie", "at", "ch", "gb", "us", "fr", "it", "es", "nl", "be", "lu", "pl")
 
 
 @dataclass
 class Programme:
+    """A programme entry (times as Unix time)."""
+
     start: float
     stop: float
     title: str
@@ -52,7 +54,7 @@ class Programme:
 
 
 def parse_time(text: str) -> float:
-    """XMLTV-Zeit „20261203201500 +0100“ → Unix-Zeit."""
+    """XMLTV time "20261203201500 +0100" → Unix time (raises ValueError if invalid)."""
     text = (text or "").strip()
     stamp, _, offset = text.partition(" ")
     dt = datetime.strptime(stamp[:14].ljust(14, "0"), "%Y%m%d%H%M%S")
@@ -63,7 +65,11 @@ def parse_time(text: str) -> float:
 
 
 def channel_keys(channel_id: str = "", names: Iterable[str] = ()) -> set[str]:
-    """Vergleichsschlüssel für Kanal-IDs („DasErste.de@SD“, „Das.Erste.de“) und Namen."""
+    """Comparison keys for channel IDs ("DasErste.de@SD", "Das.Erste.de") and names.
+
+    Each ID/name yields its normalised form and, if it ends with a country suffix,
+    additionally the form without it.
+    """
     keys = set()
     if channel_id:
         base = channel_id.split("@")[0]
@@ -82,8 +88,12 @@ def channel_keys(channel_id: str = "", names: Iterable[str] = ()) -> set[str]:
 
 
 def parse_xmltv(data: bytes, now: float | None = None) -> tuple[dict[str, list[str]], dict[str, list[Programme]]]:
-    """Liest Kanäle (ID → Anzeigenamen) und Sendungen im Zeitfenster."""
-    if data[:2] == b"\x1f\x8b":
+    """Reads channels (ID → display names) and the programmes within the time window.
+
+    ``iterparse`` with ``el.clear()`` processes the file element by element, so the
+    complete XML tree (often hundreds of MB) never has to be held in memory.
+    """
+    if data[:2] == b"\x1f\x8b":   # gzip magic number
         data = gzip.decompress(data)
     now = time.time() if now is None else now
     lo, hi = now - PAST_WINDOW, now + FUTURE_WINDOW
@@ -113,31 +123,32 @@ def parse_xmltv(data: bytes, now: float | None = None) -> tuple[dict[str, list[s
 
 
 def _download(url: str, timeout: float = 90) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
-    with net.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    """Downloads an XMLTV file (".gz" files are decompressed later by ``parse_xmltv``)."""
+    return net.http_get(url, {"Accept-Encoding": "identity"}, timeout)
 
 
 class EpgStore:
-    """Hält EPG-Daten mehrerer Quellen und ordnet Sender zu."""
+    """Holds the EPG data of several sources and maps stations to EPG channels."""
 
     def __init__(self, cache_dir: Path, downloader: Callable[[str], bytes] = _download) -> None:
         self.cache_dir = cache_dir
         self.downloader = downloader
         self._lock = threading.Lock()
-        self._sources: dict[str, float] = {}          # URL → Ladezeitpunkt
-        self._loading: set[str] = set()
-        self._errors: dict[str, str] = {}
-        self._programmes: dict[str, list[Programme]] = {}
-        self._index: dict[str, str] = {}              # Schlüssel → Kanal-ID
-        self._names: dict[str, str] = {}              # Kanal-ID → Anzeigename
+        self._sources: dict[str, float] = {}          # URL → time of loading
+        self._loading: set[str] = set()               # URLs currently being loaded
+        self._errors: dict[str, str] = {}             # URL → last error message
+        self._programmes: dict[str, list[Programme]] = {}   # channel ID → programmes
+        self._index: dict[str, str] = {}              # comparison key → channel ID
+        self._names: dict[str, str] = {}              # channel ID → display name
 
-    # ------------------------------------------------------------------ Laden
+    # ------------------------------------------------------------------ loading
 
     def _cache_file(self, url: str) -> Path:
+        """Cache file of a source (SHA-1 of the URL as file name)."""
         return self.cache_dir / (hashlib.sha1(url.encode()).hexdigest() + ".json")
 
     def _merge(self, channels: dict[str, list[str]], programmes: dict[str, list[Programme]]) -> None:
+        """Adds the data of a source; the first source providing a key keeps it."""
         with self._lock:
             for cid, names in channels.items():
                 if cid not in self._names:
@@ -145,14 +156,14 @@ class EpgStore:
                 for key in channel_keys(cid, names):
                     self._index.setdefault(key, cid)
             for cid, lst in programmes.items():
-                if cid not in self._names:
+                if cid not in self._names:   # programmes of a channel without <channel> element
                     self._names[cid] = cid
                     for key in channel_keys(cid):
                         self._index.setdefault(key, cid)
                 self._programmes[cid] = lst
 
     def load(self, url: str, force: bool = False) -> None:
-        """Lädt eine Quelle (aus dem Zwischenspeicher, falls jünger als 12 Stunden)."""
+        """Loads a source (from the cache if it is younger than MAX_AGE)."""
         cache = self._cache_file(url)
         if not force:
             try:
@@ -174,14 +185,19 @@ class EpgStore:
         }, ensure_ascii=False), encoding="utf-8")
 
     def ensure(self, urls: Iterable[str], on_done: Callable[[str, str | None], None] | None = None) -> list[str]:
-        """Startet fehlende/veraltete Quellen im Hintergrund. Liefert die noch ladenden URLs."""
-        started = []
-        for url in dict.fromkeys(urls):
-            loaded = self._sources.get(url)
-            if (loaded and time.time() - loaded < MAX_AGE) or url in self._loading:
-                continue
-            self._loading.add(url)
-            started.append(url)
+        """Starts missing/outdated sources in the background; returns the URLs still loading.
+
+        ``on_done(url, error)`` is called when a source has finished loading.
+        """
+        # Materialise the URLs first: they are iterated twice, and a generator would be
+        # exhausted after the first loop (the result was then always empty).
+        urls = list(dict.fromkeys(urls))
+        for url in urls:
+            with self._lock:   # check-and-set, ensure() is called from several HTTP threads
+                loaded = self._sources.get(url)
+                if (loaded and time.time() - loaded < MAX_AGE) or url in self._loading:
+                    continue
+                self._loading.add(url)
 
             def work(u: str = url) -> None:
                 error = None
@@ -191,7 +207,7 @@ class EpgStore:
                 except Exception as exc:
                     error = str(exc) or exc.__class__.__name__
                     self._errors[u] = error
-                    self._sources[u] = time.time() - MAX_AGE + 1800   # nach 30 min erneut versuchen
+                    self._sources[u] = time.time() - MAX_AGE + 1800   # retry after 30 minutes
                 finally:
                     self._loading.discard(u)
                     if on_done:
@@ -201,12 +217,14 @@ class EpgStore:
         return [u for u in urls if u in self._loading]
 
     def status(self) -> dict:
+        """Loaded sources, sources being loaded, errors and number of channels (for the UI)."""
         return {"sources": list(self._sources), "loading": sorted(self._loading), "errors": self._errors,
                 "channels": len(self._programmes)}
 
-    # ------------------------------------------------------------------ Abfragen
+    # ------------------------------------------------------------------ queries
 
     def channel_for(self, epg_id: str = "", name: str = "") -> str | None:
+        """EPG channel ID of a station (by tvg-id or name) that actually has programmes."""
         for key in channel_keys(epg_id, [name] if name else []):
             cid = self._index.get(key)
             if cid and self._programmes.get(cid):
@@ -214,6 +232,7 @@ class EpgStore:
         return None
 
     def now_next(self, epg_id: str = "", name: str = "", now: float | None = None) -> dict | None:
+        """Current and next programme of a station (``None`` if unknown)."""
         cid = self.channel_for(epg_id, name)
         if cid is None:
             return None
@@ -227,6 +246,7 @@ class EpgStore:
                 "now": asdict(current) if current else None, "next": asdict(upcoming) if upcoming else None}
 
     def schedule(self, epg_id: str = "", name: str = "") -> dict | None:
+        """All programmes of a station within the time window."""
         cid = self.channel_for(epg_id, name)
         if cid is None:
             return None

@@ -1,13 +1,13 @@
-"""Baut das Python-Backend als eigenständiges Programm (PyInstaller) für die Electron-App.
+"""Builds the Python backend as a standalone program (PyInstaller) for the Electron app.
 
-    python packaging/build_backend.py [--libmpv PFAD]
+    python packaging/build_backend.py [--libmpv PATH]
 
-Ergebnis: dist-backend/mediaverse-backend/ – electron-builder packt diesen Ordner als
-``resources/backend`` in die App. libmpv wird automatisch gesucht (bzw. per --libmpv
-angegeben) und mitgeliefert:
-  * Windows: libmpv-2.dll (z. B. aus den „mpv-dev“-Archiven von shinchiro)
-  * macOS:   libmpv.2.dylib aus Homebrew (brew install mpv)
-  * Linux:   libmpv.so.2 wird üblicherweise vom System bereitgestellt (Paket libmpv2)
+Result: dist-backend/mediaverse-backend/ – electron-builder packs this folder into the
+app as ``resources/backend``. libmpv is searched automatically (or given with
+--libmpv) and bundled:
+  * Windows: libmpv-2.dll (e.g. from the "mpv-dev" archives by shinchiro)
+  * macOS:   libmpv.2.dylib from Homebrew (brew install mpv)
+  * Linux:   libmpv.so.2 is usually provided by the system (package libmpv2)
 """
 
 from __future__ import annotations
@@ -18,10 +18,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]   # project root
 
 
 def find_libmpv() -> Path | None:
+    """Looks for the libmpv library to bundle (project folder, Homebrew, system)."""
     names = {"win32": ["libmpv-2.dll", "mpv-2.dll"], "darwin": ["libmpv.2.dylib", "libmpv.dylib"]}
     for name in names.get(sys.platform, []):
         for d in (ROOT, ROOT / "lib", Path("/opt/homebrew/lib"), Path("/usr/local/lib")):
@@ -32,15 +33,23 @@ def find_libmpv() -> Path | None:
 
 
 def main() -> int:
+    """Runs PyInstaller; returns its exit code."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--libmpv", type=Path, help="libmpv-Bibliothek, die mitgeliefert werden soll")
     args = ap.parse_args()
-    sep = ";" if sys.platform == "win32" else ":"
+    sep = ";" if sys.platform == "win32" else ":"   # separator of --add-binary SOURCE<sep>DEST
+    # --console: the backend talks to Electron via stdin/stdout.
+    # The --collect-* options include modules that are imported dynamically (mutagen
+    # formats, yt-dlp extractors), certifi's CA bundle and yt-dlp's JavaScript
+    # challenge solver (yt_dlp_ejs, needed for YouTube).
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--console",
            "--name", "mediaverse-backend", "--distpath", str(ROOT / "dist-backend"),
            "--workpath", str(ROOT / "build" / "pyinstaller"), "--specpath", str(ROOT / "build"),
-           "--collect-submodules", "mediaverse", "--collect-submodules", "mutagen", "--collect-data", "certifi", "--collect-submodules", "yt_dlp", "--collect-all", "yt_dlp_ejs", "--paths", str(ROOT), "--hidden-import", "mpv", "--exclude-module", "tkinter"]
+           "--collect-submodules", "mediaverse", "--collect-submodules", "mutagen",
+           "--collect-data", "certifi", "--collect-submodules", "yt_dlp", "--collect-all", "yt_dlp_ejs",
+           "--paths", str(ROOT), "--hidden-import", "mpv", "--exclude-module", "tkinter"]
     lib = args.libmpv or find_libmpv()
+    # On Linux libmpv comes from the distribution (dependency of the .deb/.rpm packages)
     if lib and sys.platform in ("win32", "darwin"):
         cmd += ["--add-binary", f"{lib}{sep}."]
         print(f"libmpv wird eingebunden: {lib}")

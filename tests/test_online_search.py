@@ -1,4 +1,4 @@
-"""Übergreifende Suche in Mediatheken und Portalen (ohne Netz, mit nachgebildeten Antworten)."""
+"""Combined search in broadcaster libraries and portals (offline, with mocked responses)."""
 
 import json
 import urllib.parse

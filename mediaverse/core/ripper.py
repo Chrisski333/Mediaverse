@@ -1,11 +1,14 @@
-"""Rippen von Audio-CDs nach WAV, MP3, M4A (AAC), OGA (Ogg Vorbis) und FLAC.
+"""Ripping audio CDs to WAV, MP3, M4A (AAC), OGA (Ogg Vorbis) and FLAC.
 
-Ablauf pro Titel:
-1. Quelle bestimmen – AIFF-Datei (macOS), cdparanoia (Linux, optional) oder
-   direkt ``cdda://`` über libmpv (alle Plattformen).
-2. Mit dem Encoding-Modus von libmpv ins Zielformat kodieren. Falls libmpv den
-   Encoder nicht enthält, wird – sofern vorhanden – ffmpeg genutzt.
-3. Tags und Cover mit mutagen schreiben.
+Steps per track:
+1. Determine the source – AIFF file (macOS), cdparanoia (Linux, optional), direct
+   sector reading (``cdreader``) or ``cdda://`` via libmpv.
+2. Encode to the target format with libmpv's encoding mode. If libmpv lacks the
+   encoder, ffmpeg is used instead (if installed).
+3. Write tags and cover with mutagen.
+
+The result is first written to "<name>.part.<ext>" and only renamed to the final
+name when it is complete, so an aborted rip never leaves a seemingly valid file.
 """
 
 from __future__ import annotations
@@ -28,22 +31,26 @@ from mediaverse.core.mpv_backend import load_mpv
 
 @dataclass(frozen=True)
 class RipFormat:
-    key: str
-    label: str
-    ext: str
-    muxer: str
-    codec: str
-    ffmpeg_codec: str
+    """A target format for ripping."""
+
+    key: str            # internal key (also stored in the settings)
+    label: str          # name shown in the UI
+    ext: str            # file extension without dot
+    muxer: str          # container format for mpv's "of"/ffmpeg's "-f"
+    codec: str          # audio encoder in libmpv
+    ffmpeg_codec: str   # audio encoder in ffmpeg
     lossless: bool
-    qualities: dict[str, str]  # Name → Bitrate (leer bei verlustfrei)
-    # Ersatz, falls der bevorzugte Encoder fehlt (z. B. libvorbis in Homebrew-Builds):
-    # FFmpegs eingebauter, als experimentell markierter Vorbis-Encoder
+    qualities: dict[str, str]  # quality name → bitrate (empty for lossless formats)
+    # Substitute if the preferred encoder is missing (e.g. libvorbis in Homebrew builds):
+    # FFmpeg's built-in Vorbis encoder, which is marked as experimental
     fallback_codec: str = ""
 
     def codecs(self) -> list[str]:
+        """Encoders to try in order (preferred one, then the fallback)."""
         return [self.codec] + ([self.fallback_codec] if self.fallback_codec else [])
 
 
+# All supported target formats by key
 FORMATS: dict[str, RipFormat] = {
     "mp3": RipFormat("mp3", "MP3 (.mp3)", "mp3", "mp3", "libmp3lame", "libmp3lame", False,
                      {"low": "128k", "medium": "192k", "high": "256k", "best": "320k"}),
@@ -55,22 +62,25 @@ FORMATS: dict[str, RipFormat] = {
     "wav": RipFormat("wav", "WAV – unkomprimiert (.wav)", "wav", "wav", "pcm_s16le", "pcm_s16le", True, {}),
 }
 
+# Labels of the quality levels for the UI
 QUALITY_LABELS = {"low": "Niedrig (128 kbit/s)", "medium": "Mittel (192 kbit/s)",
                   "high": "Hoch (256 kbit/s)", "best": "Beste (320 kbit/s)"}
 
-# In Dateinamen unzulässig (Windows ist am strengsten): < > : " / \ | ? * und Steuerzeichen
+# Not allowed in file names (Windows is the strictest): < > : " / \ | ? * and control characters
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Device names reserved by Windows (also with an extension, e.g. "CON.mp3")
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
+# Default naming template: folder per artist and album, file named after the title
 DEFAULT_TEMPLATE = "{albumartist}/{album}/{title}"
 
 
 def sanitize(component: str, fallback: str = "Unbekannt") -> str:
-    """Macht aus einem Titel einen gültigen Datei- bzw. Ordnernamen.
+    """Turns a title into a valid file or folder name.
 
-    Unzulässige Zeichen werden durch ein Leerzeichen ersetzt – außer sie stehen am Anfang
-    oder Ende oder neben einem Leerzeichen: dann werden sie ersatzlos entfernt. Doppelte
-    Leerzeichen werden zu einem zusammengefasst.
+    Invalid characters are replaced by a space – unless they are at the start or
+    end or next to a space: then they are simply removed ("AC/DC" → "AC DC",
+    "Live: Berlin" → "Live Berlin"). Multiple spaces are collapsed into one.
     """
     text = component or ""
     out: list[str] = []
@@ -84,14 +94,14 @@ def sanitize(component: str, fallback: str = "Unbekannt") -> str:
         if not (at_start_or_after_space or at_end_or_before_space):
             out.append(" ")
     result = re.sub(" {2,}", " ", "".join(out)).strip()
-    result = result.rstrip(". ").strip()          # Windows: kein Punkt/Leerzeichen am Ende
-    if result.split(".")[0].upper() in _RESERVED:  # Windows: reservierte Gerätenamen
+    result = result.rstrip(". ").strip()          # Windows: no trailing dot/space
+    if result.split(".")[0].upper() in _RESERVED:  # Windows: reserved device names
         result = f"{result} (Titel)"
-    return result[:150].strip() or fallback
+    return result[:150].strip() or fallback   # keep well below path length limits
 
 
 def unique_target(path: Path, used: set[Path]) -> Path:
-    """Gleiche Titel auf einer CD überschreiben sich nicht: „Titel (2).mp3“."""
+    """Prevents identical titles on a CD from overwriting each other: "Title (2).mp3"."""
     candidate, n = path, 2
     while candidate in used:
         candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
@@ -101,6 +111,12 @@ def unique_target(path: Path, used: set[Path]) -> Path:
 
 
 def build_target(folder: Path, template: str, info: CdInfo, track: CdTrack, ext: str) -> Path:
+    """Target path of a track according to the naming template.
+
+    Placeholders: {albumartist} {artist} {album} {title} {track} {year} {genre};
+    "/" or "\\" in the template create sub-folders. An invalid template falls back
+    to DEFAULT_TEMPLATE.
+    """
     values = {
         "albumartist": sanitize(info.artist, "Unbekannter Interpret"),
         "artist": sanitize(track.artist or info.artist, "Unbekannter Interpret"),
@@ -114,19 +130,22 @@ def build_target(folder: Path, template: str, info: CdInfo, track: CdTrack, ext:
         rel = (template or DEFAULT_TEMPLATE).format(**values)
     except (KeyError, ValueError, IndexError):
         rel = DEFAULT_TEMPLATE.format(**values)
-    # Ordner trennen; jeder Teil wird erneut bereinigt (Vorlagen können eigenen Text enthalten)
+    # Split into folders; every part is sanitized again (templates may contain their own text)
     parts = [sanitize(p, "") for p in re.split(r"[/\\]", rel)]
     parts = [p for p in parts if p]
     if not parts:
         return folder / f"{sanitize(track.title, f'Titel {track.number}')}.{ext}"
-    # with_suffix() würde bei Titeln mit Punkt („Vol. 2“) den Namensrest abschneiden
+    # with_suffix() would cut off the rest of the name for titles with a dot ("Vol. 2")
     return folder.joinpath(*parts[:-1], f"{parts[-1]}.{ext}")
 
 
-# --------------------------------------------------------------------------- Tags
+# --------------------------------------------------------------------------- tags
 
 def _riff_info_chunk(fields: dict[str, str]) -> bytes:
-    """RIFF-LIST/INFO-Block – diese Angaben zeigt z. B. der Windows-Explorer bei WAV-Dateien."""
+    """RIFF LIST/INFO chunk – e.g. Windows Explorer shows these fields for WAV files.
+
+    Each sub-chunk is "<ID><size><zero-terminated text>", padded to an even size.
+    """
     body = b"INFO"
     for key, value in fields.items():
         if not value:
@@ -137,7 +156,11 @@ def _riff_info_chunk(fields: dict[str, str]) -> bytes:
 
 
 def _ansi(text: str) -> bytes:
-    """RIFF-INFO-Texte liest Windows als Windows-1252; fehlende Zeichen werden angenähert."""
+    """Encodes RIFF INFO texts as Windows-1252 (as Windows reads them).
+
+    Characters missing in that code page are approximated by their base letter
+    (NFKD decomposition), else replaced by "?".
+    """
     import unicodedata
 
     out = bytearray()
@@ -151,14 +174,15 @@ def _ansi(text: str) -> bytes:
 
 
 def write_wav_info(path: Path, fields: dict[str, str]) -> None:
-    """Schreibt einen LIST/INFO-Block direkt hinter den Audiodaten (vorhandener wird ersetzt).
+    """Writes a LIST/INFO chunk directly after the audio data (an existing one is replaced).
 
-    Der Windows-Explorer wertet INFO-Blöcke nur hinter dem ``data``-Block aus (unter Windows
-    geprüft); andere Programme lesen sie an jeder Stelle. Der ID3-Block bleibt dahinter erhalten.
+    Windows Explorer evaluates INFO chunks only after the ``data`` chunk (tested on
+    Windows); other programs read them anywhere. The ID3 chunk behind it is kept.
     """
     raw = path.read_bytes()
     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
         return
+    # Split the file into its chunks, dropping any existing LIST/INFO chunk
     chunks, pos = [], 12
     while pos + 8 <= len(raw):
         cid, size = raw[pos:pos + 4], struct.unpack("<I", raw[pos + 4:pos + 8])[0]
@@ -175,11 +199,15 @@ def write_wav_info(path: Path, fields: dict[str, str]) -> None:
 
 
 def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes | None) -> None:
-    """Schreibt Titel, Interpret, Album, Jahr, Genre, Tracknummer, Cover usw. in die Datei."""
+    """Writes title, artist, album, year, genre, track number, cover etc. into the file.
+
+    MP3 and WAV get ID3 tags (WAV additionally RIFF INFO), M4A gets MP4 atoms,
+    Ogg Vorbis and FLAC get Vorbis comments.
+    """
     total = len(info.tracks)
     artist = track.artist or info.artist
     year = str(info.year) if info.year else ""
-    comment = "Gerippt mit Mediaverse"
+    comment = "Gerippt mit Mediaverse"   # "Ripped with Mediaverse" (German UI language)
     if fmt in ("mp3", "wav"):
         from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TXXX
         if fmt == "mp3":
@@ -206,13 +234,14 @@ def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes 
             tags.add(TXXX(encoding=1, desc="MusicBrainz Album Id", text=info.mb_release_id))
         if cover:
             tags.add(APIC(encoding=1, mime="image/jpeg", type=3, desc="Cover", data=cover))
-        # ID3v2.3 mit UTF-16: wird auch vom Windows-Explorer und älteren Playern gelesen
+        # ID3v2.3 with UTF-16: also read by Windows Explorer and older players
         audio.save(v2_version=3)
         if fmt == "wav":
             write_wav_info(path, {"INAM": track.title, "IART": artist, "IPRD": info.album,
                                   "ITRK": str(track.number), "ICRD": year, "IGNR": info.genre,
                                   "ICMT": comment})
     elif fmt == "m4a":
+        # iTunes-style atoms ("\xa9nam" = title, "aART" = album artist …)
         from mutagen.mp4 import MP4, MP4Cover
         audio = MP4(str(path))
         audio["\xa9nam"] = track.title
@@ -250,7 +279,7 @@ def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes 
         if cover:
             pic = Picture()
             pic.type, pic.mime, pic.desc, pic.data = 3, "image/jpeg", "Cover", cover
-            if fmt == "flac":
+            if fmt == "flac":   # FLAC has a dedicated picture block, Ogg uses a base64 comment
                 audio.clear_pictures()
                 audio.add_picture(pic)
             else:
@@ -258,10 +287,10 @@ def write_tags(path: Path, fmt: str, info: CdInfo, track: CdTrack, cover: bytes 
         audio.save()
 
 
-# --------------------------------------------------------------------------- Kodierung
+# --------------------------------------------------------------------------- encoding
 
 class RipCancelled(Exception):
-    pass
+    """The user cancelled the rip."""
 
 
 def encode_with_mpv(source: str, target: Path, fmt: RipFormat, bitrate: str,
@@ -270,16 +299,24 @@ def encode_with_mpv(source: str, target: Path, fmt: RipFormat, bitrate: str,
                     cancel: threading.Event | None = None,
                     expected_duration: float | None = None,
                     codec: str | None = None) -> None:
+    """Encodes ``source`` to ``target`` with libmpv's encoding mode ("--o").
+
+    ``options`` are additional mpv options (e.g. cdrom_device/start/end for
+    cdda://), ``progress`` receives 0…1 based on the playback position.
+    Raises RuntimeError on failure and RipCancelled on cancellation.
+    """
     mpv = load_mpv()
     if mpv is None:
         raise RuntimeError("libmpv ist nicht verfügbar")
+    # No video/subtitles, no cover art as video stream, do not copy source metadata
+    # (the tags are written afterwards with mutagen)
     opts = {
         "vo": "null", "vid": "no", "sid": "no", "o": str(target), "of": fmt.muxer,
         "oac": codec or fmt.codec, "ocopy_metadata": "no", "audio_display": "no",
     }
     encoder_opts = [f"b={bitrate}"] if bitrate else []
     if (codec or fmt.codec) == fmt.fallback_codec:
-        encoder_opts.append("strict=-2")   # experimenteller Encoder
+        encoder_opts.append("strict=-2")   # allow the experimental encoder
     if encoder_opts:
         opts["oacopts"] = ",".join(encoder_opts)
     if options:
@@ -294,11 +331,12 @@ def encode_with_mpv(source: str, target: Path, fmt: RipFormat, bitrate: str,
     @player.event_callback("end-file")
     def _end(event):  # noqa: ANN001
         data = getattr(event, "data", None)
-        if data is not None and getattr(data, "reason", 0) == 4:  # ERROR
+        if data is not None and getattr(data, "reason", 0) == 4:  # MPV_END_FILE_REASON_ERROR
             errors.append("mpv konnte die Quelle nicht kodieren")
         done.set()
 
     def _time(_name, value):  # noqa: ANN001
+        # Encoding runs faster than real time; time-pos still reflects the progress
         if progress and value is not None and expected_duration:
             progress(max(0.0, min(1.0, (value - start) / expected_duration)))
 
@@ -315,11 +353,13 @@ def encode_with_mpv(source: str, target: Path, fmt: RipFormat, bitrate: str,
             player.terminate()
         except Exception:
             pass
+    # A (nearly) empty file means the encoder failed without reporting an error
     if errors or not target.exists() or target.stat().st_size < 1024:
         raise RuntimeError(errors[0] if errors else "Kodierung fehlgeschlagen")
 
 
 def encode_with_ffmpeg(source: Path, target: Path, fmt: RipFormat, bitrate: str) -> None:
+    """Encodes a WAV file with ffmpeg (fallback if libmpv lacks the encoder)."""
     exe = shutil.which("ffmpeg")
     if not exe:
         raise RuntimeError("ffmpeg nicht gefunden")
@@ -332,7 +372,7 @@ def encode_with_ffmpeg(source: Path, target: Path, fmt: RipFormat, bitrate: str)
             cmd += ["-b:a", bitrate]
         cmd += ["-f", fmt.muxer, str(target)]
         try:
-            subprocess.run(cmd, check=True, timeout=3600, creationflags=NO_WINDOW)
+            subprocess.run(cmd, check=True, timeout=3600, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
             return
         except subprocess.CalledProcessError as exc:
             last_error = exc
@@ -340,11 +380,12 @@ def encode_with_ffmpeg(source: Path, target: Path, fmt: RipFormat, bitrate: str)
 
 
 def _extract_cdparanoia(device: str, number: int, target: Path, cancel: threading.Event | None) -> bool:
+    """Reads a track with cdparanoia (error correction for scratched CDs) into a WAV file."""
     exe = shutil.which("cdparanoia")
     if not exe:
         return False
     proc = subprocess.Popen([exe, "-q", "-d", device, str(number), str(target)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     while proc.poll() is None:
         if cancel is not None and cancel.is_set():
             proc.kill()
@@ -369,69 +410,79 @@ def rip_track(
     cancel: threading.Event | None = None,
     direct_read: bool = False,
 ) -> Path:
+    """Rips one track to ``target`` and returns the path.
+
+    ``direct_read`` reads the sectors with ``cdreader`` (for libmpv builds without
+    CD support). ``progress`` receives 0…1. Raises RipCancelled on cancellation
+    and RuntimeError/OSError on failure; in every failure case the temporary
+    "*.part.*" file is removed.
+    """
     fmt = FORMATS[fmt_key]
     bitrate = "" if fmt.lossless else fmt.qualities.get(quality, fmt.qualities.get("high", ""))
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_target = target.with_name(target.stem + ".part." + fmt.ext)
-    with tempfile.TemporaryDirectory(prefix="mediaverse-rip-") as tmpdir:
-        tmp = Path(tmpdir)
-        source: str
-        options: dict = {}
-        enc_progress = progress
-        if track.source_file:  # macOS: Track liegt als AIFF vor
-            source = track.source_file
-        elif use_paranoia and shutil.which("cdparanoia") and _extract_cdparanoia(
-                device, track.number, tmp / "track.wav", cancel):
-            source = str(tmp / "track.wav")
-            if progress:
-                progress(0.5)
-                enc_progress = lambda f: progress(0.5 + 0.5 * f)  # noqa: E731
-        elif direct_read:
-            # libmpv ohne cdda://: Sektoren direkt lesen (Windows/Linux)
-            from mediaverse.core import cdreader
+    try:
+        with tempfile.TemporaryDirectory(prefix="mediaverse-rip-") as tmpdir:
+            tmp = Path(tmpdir)
+            source: str
+            options: dict = {}
+            enc_progress = progress
+            if track.source_file:  # macOS: the track is available as AIFF file
+                source = track.source_file
+            elif use_paranoia and shutil.which("cdparanoia") and _extract_cdparanoia(
+                    device, track.number, tmp / "track.wav", cancel):
+                source = str(tmp / "track.wav")
+                if progress:
+                    # Reading is the first half of the work, encoding the second
+                    progress(0.5)
+                    enc_progress = lambda f: progress(0.5 + 0.5 * f)  # noqa: E731
+            elif direct_read:
+                # libmpv without cdda://: read the sectors directly (Windows/Linux)
+                from mediaverse.core import cdreader
 
-            wav = tmp / "track.wav"
-            try:
-                cdreader.extract_wav(device, track.offset - cdreader.LEAD_IN, track.length, wav,
-                                     progress=(lambda f: progress(f * 0.7)) if progress else None,
-                                     cancel=cancel)
-            except InterruptedError:
-                raise RipCancelled() from None
-            source = str(wav)
-            if progress:
-                enc_progress = lambda f: progress(0.7 + 0.3 * f)  # noqa: E731
-        else:
-            source = "cdda://"
-            start = (track.offset - info.tracks[0].offset) / 75.0
-            options = {"cdrom_device": device, "start": start, "end": start + track.duration}
-        try:
-            encoded = False
-            for i, codec in enumerate(fmt.codecs()):
+                wav = tmp / "track.wav"
                 try:
-                    encode_with_mpv(source, tmp_target, fmt, bitrate, options, enc_progress, cancel,
-                                    track.duration, codec=codec)
-                    encoded = True
-                    break
-                except RuntimeError:
-                    if i == len(fmt.codecs()) - 1:
-                        raise
-            if not encoded:
-                raise RuntimeError("Kodierung fehlgeschlagen")
-        except RipCancelled:
-            tmp_target.unlink(missing_ok=True)
-            raise
-        except RuntimeError:
-            # Fallback: verlustfrei nach WAV, dann mit ffmpeg kodieren
-            if not shutil.which("ffmpeg"):
-                raise
-            wav = tmp / "fallback.wav"
-            if not source.startswith("cdda://") and source.lower().endswith(".wav"):
-                wav = Path(source)
+                    cdreader.extract_wav(device, track.offset - cdreader.LEAD_IN, track.length, wav,
+                                         progress=(lambda f: progress(f * 0.7)) if progress else None,
+                                         cancel=cancel)
+                except InterruptedError:
+                    raise RipCancelled() from None
+                source = str(wav)
+                if progress:
+                    enc_progress = lambda f: progress(0.7 + 0.3 * f)  # noqa: E731
             else:
-                encode_with_mpv(source, wav, FORMATS["wav"], "", options, enc_progress, cancel, track.duration)
-            encode_with_ffmpeg(wav, tmp_target, fmt, bitrate)
-    write_tags(tmp_target, fmt.key, info, track, cover)
-    tmp_target.replace(target)
+                # libmpv reads the CD itself; the track is selected by its time range
+                source = "cdda://"
+                start = (track.offset - info.tracks[0].offset) / 75.0
+                options = {"cdrom_device": device, "start": start, "end": start + track.duration}
+            try:
+                # Try the preferred encoder, then the fallback encoder (if any)
+                codecs = fmt.codecs()
+                for i, codec in enumerate(codecs):
+                    try:
+                        encode_with_mpv(source, tmp_target, fmt, bitrate, options, enc_progress, cancel,
+                                        track.duration, codec=codec)
+                        break
+                    except RuntimeError:
+                        if i == len(codecs) - 1:
+                            raise
+            except RuntimeError:
+                # Fallback: lossless to WAV first, then encode with ffmpeg
+                if not shutil.which("ffmpeg"):
+                    raise
+                wav = tmp / "fallback.wav"
+                if not source.startswith("cdda://") and source.lower().endswith(".wav"):
+                    wav = Path(source)   # the source already is a WAV file
+                else:
+                    encode_with_mpv(source, wav, FORMATS["wav"], "", options, enc_progress, cancel, track.duration)
+                encode_with_ffmpeg(wav, tmp_target, fmt, bitrate)
+        write_tags(tmp_target, fmt.key, info, track, cover)
+        tmp_target.replace(target)
+    except BaseException:
+        # Earlier versions removed the temporary file only on cancellation; after an
+        # encoding error a stale "*.part.*" file stayed in the music folder.
+        tmp_target.unlink(missing_ok=True)
+        raise
     if progress:
         progress(1.0)
     return target

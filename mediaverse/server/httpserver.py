@@ -1,4 +1,13 @@
-"""Lokaler HTTP-Server (nur 127.0.0.1, mit Zugriffstoken) für die Electron-Oberfläche."""
+"""Local HTTP server (127.0.0.1 only, with access token) for the Electron interface.
+
+* JSON API: ``/api/...`` routes, mapped onto the methods of ``Api`` (see build_routes)
+* Events:   ``/api/events`` as server-sent events
+* Media:    ``/media?path=…`` (local files with Range support), ``/api/thumb``,
+            ``/cd/audio.wav`` (audio CD tracks), ``/video/stream/<id>`` (live transcoding)
+
+Every request must carry the token (header ``X-Token`` or query parameter ``token``,
+the latter for <audio>/<video> elements, which cannot send headers).
+"""
 
 from __future__ import annotations
 
@@ -18,16 +27,19 @@ from mediaverse.core import cdreader
 from mediaverse.server.api import Api, ApiError, track_dict
 from mediaverse.server.video import stream_transcode
 
+# (HTTP method, compiled path pattern, handler(query, body, *path groups))
 Route = tuple[str, re.Pattern, Callable[..., Any]]
 log = logging.getLogger("mediaverse.http")
 
 
 def _redact(url: str) -> str:
-    """Zugangsdaten/Token in Adressen nicht ins Protokoll schreiben."""
+    """Removes credentials/tokens from addresses before they are written to the log."""
     return re.sub(r"([?&](token|hdnts|key|auth)[^=]*=)[^&]+", r"\1…", url)
 
 
 class Server(ThreadingHTTPServer):
+    """HTTP server with one thread per connection (SSE and video streams stay open long)."""
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -35,12 +47,12 @@ class Server(ThreadingHTTPServer):
         self.api = api
         self.token = token
         self.routes: list[Route] = build_routes(api)
-        self.cd_reader_factory = cdreader.CdAudioReader   # in Tests austauschbar
+        self.cd_reader_factory = cdreader.CdAudioReader   # replaceable in tests
         super().__init__(("127.0.0.1", port), Handler)
 
     def server_bind(self) -> None:
-        # Wie HTTPServer.server_bind, aber ohne socket.getfqdn(): Die Namensauflösung kann auf
-        # manchen Rechnern (v. a. macOS) den Start um viele Sekunden verzögern.
+        # Like HTTPServer.server_bind, but without socket.getfqdn(): the name lookup can delay
+        # the start by many seconds on some computers (especially macOS).
         if self.allow_reuse_address:
             import socket
 
@@ -51,19 +63,22 @@ class Server(ThreadingHTTPServer):
 
     @property
     def port(self) -> int:
+        """The port actually bound (a free one is chosen if 0 was requested)."""
         return self.server_address[1]
 
 
 def _q(query: dict, key: str, default: str = "") -> str:
+    """First value of a query parameter."""
     return query.get(key, [default])[0]
 
 
 def build_routes(api: Api) -> list[Route]:
+    """Routing table of the JSON API. Handlers returning ``None`` answer {"ok": true}."""
     lib = api.library
     r: list[tuple[str, str, Callable[..., Any]]] = [
         ("GET", r"/api/state", lambda q, b: api.state()),
         ("POST", r"/api/settings", lambda q, b: api.set_settings(b.get("values", {}))),
-        # Mediathek
+        # media library
         ("POST", r"/api/library/scan", lambda q, b: {"started": api.scan()}),
         ("GET", r"/api/library/tracks", lambda q, b: api.tracks(_q(q, "kind", "audio"), _q(q, "search"),
                                                                 _q(q, "order", "artist"))),
@@ -75,7 +90,7 @@ def build_routes(api: Api) -> list[Route]:
         ("GET", r"/api/library/stats", lambda q, b: lib.stats()),
         ("POST", r"/api/library/remove", lambda q, b: lib.remove(b["ids"])),
         ("POST", r"/api/library/played", lambda q, b: lib.mark_played(int(b["id"]))),
-        # Wiedergabelisten
+        # playlists
         ("GET", r"/api/playlists", lambda q, b: [{"id": i, "name": n, "count": c} for i, n, c in lib.playlists()]),
         ("POST", r"/api/playlists", lambda q, b: _new_playlist(api, b)),
         ("GET", r"/api/playlists/(\d+)", lambda q, b, pid: [track_dict(t) for t in lib.playlist_tracks(int(pid))]),
@@ -84,20 +99,20 @@ def build_routes(api: Api) -> list[Route]:
         ("POST", r"/api/playlists/(\d+)/remove", lambda q, b, pid: lib.remove_from_playlist(int(pid), b["positions"])),
         ("POST", r"/api/playlists/(\d+)/delete", lambda q, b, pid: lib.delete_playlist(int(pid))),
         ("POST", r"/api/playlists/(\d+)/export", lambda q, b, pid: lib.export_playlist_m3u(int(pid), Path(b["path"]))),
-        # Öffnen
+        # opening files
         ("POST", r"/api/open", lambda q, b: api.items_from_paths(b.get("paths", []))),
-        # Audio-Wiedergabe
+        # audio playback
         ("POST", r"/api/audio/load", lambda q, b: {"token": api.audio.load(b["url"], b.get("options"))}),
         ("POST", r"/api/audio/pause", lambda q, b: api.audio.set_pause(b.get("paused", True))),
         ("POST", r"/api/audio/seek", lambda q, b: api.audio.seek(b["position"])),
         ("POST", r"/api/audio/stop", lambda q, b: api.audio.stop()),
         ("POST", r"/api/audio/volume", lambda q, b: api.audio.set_volume(b["volume"])),
         ("POST", r"/api/audio/mute", lambda q, b: api.audio.set_mute(b["mute"])),
-        # Video
+        # video
         ("POST", r"/api/video/probe", lambda q, b: api.probe(b["url"], b.get("options"))),
         ("POST", r"/api/video/session", lambda q, b: {"id": api.sessions.create(b)}),
         ("POST", r"/api/video/stop", lambda q, b: api.sessions.stop_all()),
-        # Discs
+        # discs and audio CDs
         ("GET", r"/api/discs", lambda q, b: api.drives()),
         ("POST", r"/api/discs/folder", lambda q, b: api.drive_from_folder(b["path"])),
         ("POST", r"/api/discs/item", lambda q, b: api.disc_item(b["drive"], b.get("title"))),
@@ -110,7 +125,7 @@ def build_routes(api: Api) -> list[Route]:
             b["device"], b["tracks"], b["format"], b.get("quality", "high"), b.get("folder", ""),
             b.get("template", ""), b.get("edits"))}),
         ("POST", r"/api/cd/rip/cancel", lambda q, b: api.rip_cancel()),
-        # Radio & TV
+        # radio & TV, programme guide, antenna, video portals, recordings
         ("GET", r"/api/radio", lambda q, b: api.radio_search(_q(q, "name"), _q(q, "country"), _q(q, "tag"))),
         ("GET", r"/api/radio/collections", lambda q, b: api.radio_collections()),
         ("GET", r"/api/radio/collection", lambda q, b: api.radio_collection(_q(q, "key"))),
@@ -142,6 +157,7 @@ def build_routes(api: Api) -> list[Route]:
 
 
 def _new_playlist(api: Api, body: dict) -> dict:
+    """Creates a playlist, optionally with initial entries."""
     pid = api.library.create_playlist(body["name"].strip() or "Neue Wiedergabeliste")
     if body.get("ids"):
         api.library.add_to_playlist(pid, body["ids"])
@@ -149,22 +165,26 @@ def _new_playlist(api: Api, body: dict) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Handles one HTTP request (keep-alive connections are supported)."""
+
     server: Server
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt: str, *args: Any) -> None:  # Konsole ruhig halten
+    def log_message(self, fmt: str, *args: Any) -> None:  # keep the console quiet
         if os.environ.get("MEDIAVERSE_DEBUG"):
             super().log_message(fmt, *args)
 
-    # ------------------------------------------------------------------ Hilfen
+    # ------------------------------------------------------------------ helpers
 
     def _cors(self) -> None:
+        """CORS headers: the UI is loaded from file:// and is therefore a foreign origin."""
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token, Range")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length")
 
     def _json(self, data: Any, status: int = 200) -> None:
+        """Sends a JSON response."""
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self._cors()
@@ -174,18 +194,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _error(self, message: str, status: int) -> None:
+        """Sends an error as {"error": message}."""
         self._json({"error": message}, status)
 
     def _authorized(self, query: dict) -> bool:
+        """Checks the Host header and the access token (constant-time comparison)."""
         host = (self.headers.get("Host") or "").split(":")[0]
         if host not in ("127.0.0.1", "localhost"):
-            return False   # Schutz vor DNS-Rebinding
+            return False   # protection against DNS rebinding
         token = self.headers.get("X-Token") or _q(query, "token")
         return secrets.compare_digest(token, self.server.token)
 
-    # ------------------------------------------------------------------ HTTP-Methoden
+    # ------------------------------------------------------------------ HTTP methods
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        """CORS preflight request."""
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -198,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch("POST")
 
     def _dispatch(self, method: str) -> None:
+        """Authorises the request, handles the special endpoints and then the JSON routes."""
         url = urlparse(self.path)
         query = parse_qs(url.query)
         if not self._authorized(query):
@@ -234,20 +258,21 @@ class Handler(BaseHTTPRequestHandler):
             self._error("Nicht gefunden", 404)
         except ApiError as exc:
             self._error(str(exc), exc.status)
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError) as exc:   # missing/invalid parameters
             self._error(f"Ungültige Anfrage: {exc}", 400)
         except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception as exc:  # pragma: no cover - Sicherheitsnetz
+            pass   # client went away
+        except Exception as exc:  # pragma: no cover - safety net
             log.exception("Fehler bei %s %s", method, url.path)
             try:
                 self._error(str(exc) or exc.__class__.__name__, 500)
             except OSError:
                 pass
 
-    # ------------------------------------------------------------------ Spezialantworten
+    # ------------------------------------------------------------------ special responses
 
     def _events(self) -> None:
+        """Server-sent events: forwards bus events; a comment line every 15 s keeps the connection alive."""
         bus = self.server.api.bus
         q = bus.subscribe()
         self.send_response(200)
@@ -258,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         try:
-            self.wfile.write(b": verbunden\n\n")
+            self.wfile.write(b": verbunden\n\n")   # SSE comment ("connected")
             self.wfile.flush()
             while True:
                 try:
@@ -273,11 +298,12 @@ class Handler(BaseHTTPRequestHandler):
             bus.unsubscribe(q)
 
     def _file(self, path: Path) -> None:
+        """Sends a local file with support for byte ranges (needed for seeking in <audio>/<video>)."""
         if not path.is_file():
             return self._error("Datei nicht gefunden", 404)
         size = path.stat().st_size
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        if path.suffix.lower() == ".img":
+        if path.suffix.lower() == ".img":   # cached cover images (see library.read_metadata)
             ctype = "image/jpeg"
         start, end = 0, size - 1
         rng = self.headers.get("Range")
@@ -285,10 +311,10 @@ class Handler(BaseHTTPRequestHandler):
         if rng:
             m = re.match(r"bytes=(\d*)-(\d*)", rng)
             if m:
-                if m.group(1):
+                if m.group(1):          # "bytes=500-" or "bytes=500-999"
                     start = int(m.group(1))
                     end = int(m.group(2)) if m.group(2) else size - 1
-                elif m.group(2):
+                elif m.group(2):        # "bytes=-500": the last 500 bytes
                     start = max(0, size - int(m.group(2)))
                 end = min(end, size - 1)
                 if start > end:
@@ -312,14 +338,14 @@ class Handler(BaseHTTPRequestHandler):
             fh.seek(start)
             remaining = length
             while remaining > 0:
-                chunk = fh.read(min(262144, remaining))
+                chunk = fh.read(min(262144, remaining))   # 256 KB blocks
                 if not chunk:
                     break
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
     def _cd_audio(self, query: dict, factory=None) -> None:  # noqa: ANN001
-        """Audio-CD-Titel als WAV mit Range-Unterstützung (zum Spulen)."""
+        """Audio CD track as WAV with Range support (for seeking)."""
         device, lba, count = _q(query, "device"), int(_q(query, "lba")), int(_q(query, "count"))
         if count <= 0 or lba < 0:
             return self._error("Ungültiger Bereich", 400)
@@ -352,6 +378,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(chunk)
 
     def _transcode(self, session_id: str) -> None:
+        """Streams a live transcoding (length unknown, hence chunked transfer encoding)."""
         api = self.server.api
         spec = api.sessions.get(session_id)
         if spec is None:
@@ -365,11 +392,12 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
         def write(chunk: bytes) -> None:
+            # One HTTP chunk: size in hex, CRLF, data, CRLF
             self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
 
         try:
             stream_transcode(spec, write, api.sessions, session_id)
-            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.write(b"0\r\n\r\n")   # last chunk
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:

@@ -1,4 +1,9 @@
-"""Mediathek: SQLite-Datenbank, Ordner-Scan und Metadaten-Auslese."""
+"""Media library: SQLite database, folder scan and metadata extraction.
+
+All audio and video files found in the configured folders are stored in the
+``media`` table together with their tags (title, artist, album …), duration and
+cover. User-defined playlists live in ``playlists``/``playlist_items``.
+"""
 
 from __future__ import annotations
 
@@ -17,13 +22,16 @@ from mediaverse.core.proc import NO_WINDOW
 from mediaverse.core.formats import IMAGE_EXTENSIONS, IMAGE_NAMES, media_kind
 from mediaverse.core.media import MediaItem
 
-try:  # mutagen ist optional – ohne mutagen werden nur Dateinamen verwendet
+try:  # mutagen is optional – without it only file names are used as titles
     import mutagen
     from mutagen.flac import Picture
 except ImportError:  # pragma: no cover
     mutagen = None
     Picture = None
 
+# Database schema. Only "CREATE … IF NOT EXISTS" so that it can run at every start.
+# The "rating" column is no longer used by the app but stays for compatibility with
+# existing databases.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media (
     id           INTEGER PRIMARY KEY,
@@ -61,6 +69,7 @@ CREATE TABLE IF NOT EXISTS playlist_items (
 CREATE INDEX IF NOT EXISTS idx_pl_items ON playlist_items(playlist_id, position);
 """
 
+# Columns of the "media" table in the order of the ``Track`` fields
 MEDIA_COLUMNS = (
     "id", "path", "kind", "title", "artist", "album", "album_artist", "genre", "year",
     "track_no", "disc_no", "duration", "cover", "size", "mtime", "added_at",
@@ -70,6 +79,8 @@ MEDIA_COLUMNS = (
 
 @dataclass
 class Track:
+    """One row of the ``media`` table (an audio or video file)."""
+
     id: int
     path: str
     kind: str
@@ -92,9 +103,11 @@ class Track:
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Track":
+        """Creates a track from a database row (``SELECT *``)."""
         return cls(**{k: row[k] for k in MEDIA_COLUMNS})
 
     def to_media_item(self) -> MediaItem:
+        """Converts the track into a queue entry."""
         return MediaItem(
             url=self.path,
             title=self.title or Path(self.path).stem,
@@ -109,6 +122,8 @@ class Track:
 
 @dataclass
 class Album:
+    """An album as grouped by name and album artist (result of ``Library.albums``)."""
+
     name: str
     artist: str
     year: int | None
@@ -116,9 +131,10 @@ class Album:
     track_count: int
 
 
-# --------------------------------------------------------------------------- Metadaten
+# --------------------------------------------------------------------------- metadata
 
 def _first(tags, *keys) -> str:
+    """First non-empty value of the given tag keys (mutagen "easy" tags) or ``""``."""
     if not tags:
         return ""
     for key in keys:
@@ -127,7 +143,7 @@ def _first(tags, *keys) -> str:
         except (KeyError, ValueError, TypeError):
             value = None
         if value:
-            if isinstance(value, (list, tuple)):
+            if isinstance(value, (list, tuple)):   # mutagen returns lists of values
                 value = value[0]
             text = str(value).strip()
             if text:
@@ -136,7 +152,7 @@ def _first(tags, *keys) -> str:
 
 
 def _parse_int(text: str) -> int | None:
-    """'3/12' → 3, '2004-05-01' → 2004."""
+    """Leading number of a tag value: '3/12' → 3, '2004-05-01' → 2004, '' → None."""
     if not text:
         return None
     digits = ""
@@ -149,11 +165,14 @@ def _parse_int(text: str) -> int | None:
 
 
 def _embedded_picture(audio) -> bytes | None:
-    """Liefert eingebettete Cover-Daten (ID3, MP4, FLAC, Vorbis)."""
+    """Returns embedded cover data (ID3, MP4, FLAC, Vorbis) or ``None``.
+
+    ``audio`` is a mutagen file object opened *without* ``easy=True``.
+    """
     if audio is None:
         return None
     try:
-        pics = getattr(audio, "pictures", None)
+        pics = getattr(audio, "pictures", None)   # FLAC
         if pics:
             return pics[0].data
         tags = audio.tags
@@ -174,14 +193,15 @@ def _embedded_picture(audio) -> bytes | None:
             import base64
 
             return Picture(base64.b64decode(blocks[0])).data
-    except Exception:  # defekte Tags dürfen den Scan nicht abbrechen
+    except Exception:  # broken tags must not abort the scan
         return None
     return None
 
 
 def _folder_image(folder: Path) -> str | None:
+    """Cover image lying in the album folder (cover.jpg, folder.png, AlbumArt_….jpg …)."""
     try:
-        entries = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}
+        entries = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}   # case-insensitive
     except OSError:
         return None
     for name in IMAGE_NAMES:
@@ -189,6 +209,7 @@ def _folder_image(folder: Path) -> str | None:
             p = entries.get(name + ext)
             if p:
                 return str(p)
+    # Windows Media Player names its images e.g. "AlbumArt_{GUID}_Large.jpg"
     for lname, p in entries.items():
         if lname.startswith("albumart") and lname.endswith(IMAGE_EXTENSIONS):
             return str(p)
@@ -196,7 +217,7 @@ def _folder_image(folder: Path) -> str | None:
 
 
 def _probe_duration(path: Path) -> float | None:
-    """Dauer per ffprobe (z. B. für MKV/WebM, die mutagen nicht liest)."""
+    """Duration via ffprobe (e.g. for MKV/WebM, which mutagen cannot read)."""
     exe = shutil.which("ffprobe")
     if not exe:
         return None
@@ -211,7 +232,11 @@ def _probe_duration(path: Path) -> float | None:
 
 
 def read_metadata(path: Path, cover_dir: Path | None = None) -> dict:
-    """Liest Tags, Dauer und Cover einer Datei."""
+    """Reads tags, duration and cover of a file.
+
+    Embedded covers are written to ``cover_dir`` (one file per album, or per image
+    for tracks without an album) so that the UI can load them by path.
+    """
     kind = media_kind(path) or "audio"
     info: dict = {
         "kind": kind, "title": path.stem, "artist": "", "album": "", "album_artist": "",
@@ -230,6 +255,7 @@ def read_metadata(path: Path, cover_dir: Path | None = None) -> dict:
             except Exception:
                 raw = None
     if easy is not None:
+        # "easy" tags unify the key names across the formats (ID3, MP4, Vorbis …)
         tags = easy.tags
         info["title"] = _first(tags, "title") or path.stem
         info["artist"] = _first(tags, "artist", "performer", "composer")
@@ -245,10 +271,13 @@ def read_metadata(path: Path, cover_dir: Path | None = None) -> dict:
     if info["duration"] is None:
         info["duration"] = _probe_duration(path)
     if kind == "audio":
+        # Albums are grouped by album artist; fall back to the track artist
         if not info["album_artist"]:
             info["album_artist"] = info["artist"]
         data = _embedded_picture(raw)
         if data and cover_dir is not None:
+            # All tracks of an album share one cover file; without an album the image
+            # data itself is the key (SHA-1 is used only as a file name, not for security)
             key = hashlib.sha1(
                 f"{info['album_artist']}|{info['album']}".encode() if info["album"] else data
             ).hexdigest()
@@ -264,10 +293,15 @@ def read_metadata(path: Path, cover_dir: Path | None = None) -> dict:
     return info
 
 
-# --------------------------------------------------------------------------- Datenbank
+# --------------------------------------------------------------------------- database
 
 class Library:
-    """Thread-sichere Mediathek. Jeder Thread erhält eine eigene Verbindung."""
+    """Thread-safe media library.
+
+    SQLite connections must not be shared between threads, so every thread gets its
+    own connection (``threading.local``). Write access is additionally serialized
+    with a lock; WAL mode lets readers continue while a scan is writing.
+    """
 
     def __init__(self, db_path: Path, cover_dir: Path | None = None) -> None:
         self.db_path = Path(db_path)
@@ -278,6 +312,7 @@ class Library:
             c.executescript(SCHEMA)
 
     def _conn(self) -> sqlite3.Connection:
+        """The connection of the calling thread (opened on first use)."""
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = sqlite3.connect(str(self.db_path), timeout=30)
@@ -288,14 +323,20 @@ class Library:
         return conn
 
     def close(self) -> None:
+        """Closes the connection of the calling thread."""
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             conn.close()
             self._local.conn = None
 
-    # ------------------------------------------------------------------ Scannen
+    # ------------------------------------------------------------------ scanning
 
     def add_file(self, path: str | Path, conn: sqlite3.Connection | None = None) -> int | None:
+        """Adds or updates one file; returns its ID (``None`` for unsupported files).
+
+        Files whose modification time and size are unchanged are not read again.
+        The caller commits (``add_files``/``scan`` commit in batches).
+        """
         path = Path(path)
         if media_kind(path) is None or not path.is_file():
             return None
@@ -328,6 +369,7 @@ class Library:
             return cur.lastrowid
 
     def add_files(self, paths: Iterable[str | Path]) -> list[int]:
+        """Adds single files (e.g. opened via drag and drop); returns their IDs."""
         conn = self._conn()
         ids = []
         for p in paths:
@@ -347,15 +389,21 @@ class Library:
         should_stop: Callable[[], bool] | None = None,
         prune: bool = True,
     ) -> int:
-        """Durchsucht Ordner rekursiv. Liefert die Anzahl gefundener Mediendateien."""
+        """Searches folders recursively and returns the number of media files found.
+
+        ``progress(i, total, path)`` is called after each file, ``should_stop()``
+        allows cancelling. With ``prune`` entries of deleted files are removed
+        afterwards (see ``prune_missing``).
+        """
         files: list[Path] = []
         roots = [Path(f) for f in folders]
         for root in roots:
             if not root.is_dir():
                 continue
             for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]   # skip hidden folders
                 for name in filenames:
+                    # "._name" are macOS resource forks on foreign file systems, not media
                     if media_kind(name) is not None and not name.startswith("._"):
                         files.append(Path(dirpath) / name)
         conn = self._conn()
@@ -368,7 +416,7 @@ class Library:
             except (OSError, sqlite3.Error):
                 pass
             if i % 50 == 0:
-                conn.commit()
+                conn.commit()   # commit in batches so that the UI sees progress
             if progress:
                 progress(i, total, str(f))
         conn.commit()
@@ -377,30 +425,57 @@ class Library:
         return total
 
     def prune_missing(self, roots: Iterable[Path] | None = None) -> int:
-        """Entfernt Einträge, deren Datei nicht mehr existiert."""
+        """Removes entries whose file no longer exists; returns their number.
+
+        A missing file is only treated as deleted if its location is reachable:
+        either it lies below one of the given ``roots`` that currently exists, or
+        its parent folder still exists. Files on a disconnected external drive or
+        an unreachable network share therefore stay in the library until the drive
+        is back (earlier versions removed them on every scan).
+        """
+        available = [str(Path(r)) for r in (roots or ()) if Path(r).is_dir()]
+
+        def below_available_root(path: str) -> bool:
+            return any(path == r or path.startswith(r.rstrip("/\\") + sep)
+                       for r in available for sep in ("/", "\\"))
+
         conn = self._conn()
         removed = 0
         with self._write_lock:
             for row in conn.execute("SELECT id, path FROM media").fetchall():
-                if not os.path.exists(row["path"]):
+                path = row["path"]
+                if os.path.exists(path):
+                    continue
+                if below_available_root(path) or os.path.isdir(os.path.dirname(path)):
                     conn.execute("DELETE FROM media WHERE id=?", (row["id"],))
                     removed += 1
             conn.commit()
         return removed
 
     def remove_folder(self, folder: str | Path) -> None:
+        """Removes all entries below ``folder`` (when it is removed from the library folders).
+
+        The comparison is an exact prefix match on the path; LIKE patterns are not
+        used because "%" and "_" in folder names would act as wildcards.
+        """
         prefix = str(Path(folder)).rstrip("/\\")
+        n = len(prefix) + 1
         conn = self._conn()
         with self._write_lock:
             conn.execute(
-                "DELETE FROM media WHERE path = ? OR path LIKE ? OR path LIKE ?",
-                (prefix, prefix + "/%", prefix + "\\%"),
+                "DELETE FROM media WHERE path = ? OR substr(path, 1, ?) IN (?, ?)",
+                (prefix, n, prefix + "/", prefix + "\\"),
             )
             conn.commit()
 
-    # ------------------------------------------------------------------ Abfragen
+    # ------------------------------------------------------------------ queries
 
     def tracks(self, kind: str = "audio", search: str = "", order: str = "artist") -> list[Track]:
+        """All tracks of a kind, optionally filtered by a search term and sorted.
+
+        ``order`` is one of the keys below; the SQL fragments are fixed strings, so
+        no user input ends up in the ORDER BY clause.
+        """
         orders = {
             "artist": "LOWER(COALESCE(NULLIF(album_artist,''), artist)), LOWER(album), disc_no, track_no, LOWER(title)",
             "title": "LOWER(title)",
@@ -417,16 +492,19 @@ class Library:
         return [Track.from_row(r) for r in self._conn().execute(sql, args)]
 
     def recently_added(self, limit: int = 50) -> list[Track]:
+        """The most recently added audio tracks."""
         rows = self._conn().execute(
             "SELECT * FROM media WHERE kind='audio' ORDER BY added_at DESC LIMIT ?", (limit,)
         )
         return [Track.from_row(r) for r in rows]
 
     def track(self, media_id: int) -> Track | None:
+        """One track by ID or ``None``."""
         row = self._conn().execute("SELECT * FROM media WHERE id=?", (media_id,)).fetchone()
         return Track.from_row(row) if row else None
 
     def albums(self, artist: str | None = None, search: str = "") -> list[Album]:
+        """Albums (grouped case-insensitively by name and album artist)."""
         sql = (
             "SELECT album, COALESCE(NULLIF(album_artist,''), artist) AS aa, MAX(year) AS year,"
             " MAX(cover) AS cover, COUNT(*) AS n FROM media WHERE kind='audio' AND album != ''"
@@ -445,6 +523,7 @@ class Library:
         ]
 
     def album_tracks(self, album: str, artist: str) -> list[Track]:
+        """Tracks of an album in disc/track order."""
         rows = self._conn().execute(
             "SELECT * FROM media WHERE kind='audio' AND LOWER(album)=LOWER(?)"
             " AND LOWER(COALESCE(NULLIF(album_artist,''), artist))=LOWER(?)"
@@ -454,6 +533,7 @@ class Library:
         return [Track.from_row(r) for r in rows]
 
     def artists(self, search: str = "") -> list[tuple[str, int]]:
+        """(artist, number of tracks) – tracks without artist are grouped as "Unbekannter Interpret"."""
         sql = (
             "SELECT COALESCE(NULLIF(album_artist,''), NULLIF(artist,''), 'Unbekannter Interpret') AS a,"
             " COUNT(*) AS n FROM media WHERE kind='audio'"
@@ -466,6 +546,7 @@ class Library:
         return [(r["a"], r["n"]) for r in self._conn().execute(sql, args)]
 
     def artist_tracks(self, artist: str) -> list[Track]:
+        """All tracks of an artist (same grouping as ``artists``)."""
         rows = self._conn().execute(
             "SELECT * FROM media WHERE kind='audio' AND LOWER(COALESCE(NULLIF(album_artist,''),"
             " NULLIF(artist,''), 'Unbekannter Interpret'))=LOWER(?)"
@@ -474,18 +555,13 @@ class Library:
         )
         return [Track.from_row(r) for r in rows]
 
-    def genres(self) -> list[tuple[str, int]]:
-        rows = self._conn().execute(
-            "SELECT genre, COUNT(*) AS n FROM media WHERE kind='audio' AND genre != ''"
-            " GROUP BY LOWER(genre) ORDER BY LOWER(genre)"
-        )
-        return [(r["genre"], r["n"]) for r in rows]
-
     def stats(self) -> dict[str, int]:
+        """Number of entries per kind, e.g. ``{"audio": 1200, "video": 30}``."""
         rows = self._conn().execute("SELECT kind, COUNT(*) AS n FROM media GROUP BY kind")
         return {r["kind"]: r["n"] for r in rows}
 
     def mark_played(self, media_id: int) -> None:
+        """Increments the play counter and stores the time of playback."""
         conn = self._conn()
         with self._write_lock:
             conn.execute(
@@ -494,21 +570,17 @@ class Library:
             )
             conn.commit()
 
-    def set_rating(self, media_id: int, rating: int) -> None:
-        conn = self._conn()
-        with self._write_lock:
-            conn.execute("UPDATE media SET rating=? WHERE id=?", (max(0, min(5, rating)), media_id))
-            conn.commit()
-
     def remove(self, media_ids: Iterable[int]) -> None:
+        """Removes entries from the library (the files themselves are not touched)."""
         conn = self._conn()
         with self._write_lock:
             conn.executemany("DELETE FROM media WHERE id=?", [(i,) for i in media_ids])
             conn.commit()
 
-    # ------------------------------------------------------------------ Wiedergabelisten
+    # ------------------------------------------------------------------ playlists
 
     def playlists(self) -> list[tuple[int, str, int]]:
+        """(id, name, number of entries) of all playlists, sorted by name."""
         rows = self._conn().execute(
             "SELECT p.id, p.name, COUNT(i.media_id) AS n FROM playlists p"
             " LEFT JOIN playlist_items i ON i.playlist_id = p.id GROUP BY p.id ORDER BY LOWER(p.name)"
@@ -516,6 +588,7 @@ class Library:
         return [(r["id"], r["name"], r["n"]) for r in rows]
 
     def create_playlist(self, name: str) -> int:
+        """Creates an empty playlist and returns its ID."""
         conn = self._conn()
         with self._write_lock:
             cur = conn.execute("INSERT INTO playlists (name, created) VALUES (?, ?)", (name, time.time()))
@@ -523,12 +596,14 @@ class Library:
             return cur.lastrowid
 
     def rename_playlist(self, playlist_id: int, name: str) -> None:
+        """Renames a playlist."""
         conn = self._conn()
         with self._write_lock:
             conn.execute("UPDATE playlists SET name=? WHERE id=?", (name, playlist_id))
             conn.commit()
 
     def delete_playlist(self, playlist_id: int) -> None:
+        """Deletes a playlist with all its entries."""
         conn = self._conn()
         with self._write_lock:
             conn.execute("DELETE FROM playlist_items WHERE playlist_id=?", (playlist_id,))
@@ -536,6 +611,7 @@ class Library:
             conn.commit()
 
     def add_to_playlist(self, playlist_id: int, media_ids: Iterable[int]) -> None:
+        """Appends tracks to the end of a playlist."""
         conn = self._conn()
         with self._write_lock:
             row = conn.execute(
@@ -552,6 +628,7 @@ class Library:
             conn.commit()
 
     def remove_from_playlist(self, playlist_id: int, positions: Iterable[int]) -> None:
+        """Removes entries by position and renumbers the rest without gaps (0, 1, 2 …)."""
         conn = self._conn()
         with self._write_lock:
             conn.executemany(
@@ -566,6 +643,7 @@ class Library:
             conn.commit()
 
     def playlist_tracks(self, playlist_id: int) -> list[Track]:
+        """Tracks of a playlist in their order."""
         rows = self._conn().execute(
             "SELECT m.* FROM playlist_items i JOIN media m ON m.id = i.media_id"
             " WHERE i.playlist_id=? ORDER BY i.position",
@@ -574,6 +652,7 @@ class Library:
         return [Track.from_row(r) for r in rows]
 
     def export_playlist_m3u(self, playlist_id: int, target: Path) -> None:
+        """Writes a playlist as extended M3U file (UTF-8, absolute paths)."""
         lines = ["#EXTM3U"]
         for t in self.playlist_tracks(playlist_id):
             dur = int(t.duration) if t.duration else -1

@@ -1,4 +1,7 @@
-"""``python -m mediaverse`` startet das Backend (die Oberfläche ist die Electron-App)."""
+"""``python -m mediaverse`` starts the backend (the user interface is the Electron app).
+
+This is only a convenience alias for ``python -m mediaverse.server``.
+"""
 
 import sys
 

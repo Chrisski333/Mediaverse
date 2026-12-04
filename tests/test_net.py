@@ -1,4 +1,4 @@
-"""Netzwerkzugriffe: Zertifikate (macOS) und Serversuche für radio-browser."""
+"""Network access: certificates (macOS) and server discovery for radio-browser."""
 
 import json
 import os
@@ -12,13 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_certificates_available_without_system_store():
-    """Wie das python.org-Python unter macOS: keine System-Zertifikate → certifi springt ein."""
+    """Like the python.org Python on macOS: no system certificates → certifi steps in."""
     env = {**os.environ, "SSL_CERT_FILE": "/nonexistent", "SSL_CERT_DIR": "/nonexistent", "PYTHONPATH": str(ROOT)}
     code = ("import ssl; from mediaverse.core.net import ssl_context; "
             "print(ssl.create_default_context().cert_store_stats()['x509_ca'], ssl_context().cert_store_stats()['x509_ca'])")
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     without, with_certifi = map(int, out.split())
-    if sys.platform != "win32":   # Windows nutzt den Windows-Zertifikatspeicher, nicht SSL_CERT_FILE
+    if sys.platform != "win32":   # Windows uses the Windows certificate store, not SSL_CERT_FILE
         assert without == 0
     assert with_certifi > 100 and with_certifi >= without
 

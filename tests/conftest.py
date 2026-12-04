@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 @pytest.fixture
 def make_audio(tmp_path):
-    """Erzeugt kurze Testdateien mit ffmpeg (Test wird übersprungen, falls ffmpeg fehlt)."""
+    """Creates short test files with ffmpeg (the test is skipped if ffmpeg is missing)."""
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg nicht installiert")
 

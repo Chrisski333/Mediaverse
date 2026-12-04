@@ -1,7 +1,9 @@
-"""Frei zugängliche Radio- und TV-Streams.
+"""Freely accessible radio and TV streams.
 
-* Radio: Community-Verzeichnis https://www.radio-browser.info (freie API, > 40 000 Sender)
-* TV: frei empfangbare Sender aus den öffentlichen Listen von https://github.com/iptv-org/iptv
+* Radio: community directory https://www.radio-browser.info (free API, > 40,000 stations)
+* TV: free-to-air channels from the public lists of https://github.com/iptv-org/iptv
+  and https://github.com/Free-TV/IPTV
+* SRG SSR (Switzerland): official live streams via the public Play API
 """
 
 from __future__ import annotations
@@ -12,26 +14,26 @@ import re
 import socket
 import time
 import urllib.parse
-import urllib.request
 from dataclasses import asdict, dataclass
 
-from mediaverse import APP_NAME, __version__
 from mediaverse.core import net
 from mediaverse.core.playlist_files import parse_m3u
 
-USER_AGENT = f"{APP_NAME.replace(' ', '')}/{__version__}"
-TIMEOUT = 15
+TIMEOUT = 15   # seconds per HTTP request
 
+# Used if the server list cannot be fetched (radio-browser has no fixed main server)
 RADIO_BROWSER_FALLBACK = [
-    "all.api.radio-browser.info",     # verteilt selbst auf die aktuellen Server
+    "all.api.radio-browser.info",     # distributes to the current servers itself
     "de1.api.radio-browser.info",
     "de2.api.radio-browser.info",
     "fi1.api.radio-browser.info",
 ]
 
+# Station lists of iptv-org per country and per category
 IPTV_COUNTRY_URL = "https://iptv-org.github.io/iptv/countries/{code}.m3u"
 IPTV_CATEGORY_URL = "https://iptv-org.github.io/iptv/categories/{code}.m3u"
 
+# Countries offered in the TV page (ISO code → German name)
 TV_COUNTRIES = {
     "de": "Deutschland", "at": "Österreich", "ch": "Schweiz", "lu": "Luxemburg",
     "fr": "Frankreich", "it": "Italien", "es": "Spanien", "nl": "Niederlande",
@@ -42,6 +44,7 @@ TV_COUNTRIES = {
     "int": "International",
 }
 
+# Curated Free-TV list; its entries are grouped by country names
 FREE_TV_URL = "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"
 FREE_TV_GROUPS: dict[str, tuple[str, ...]] = {
     "de": ("Germany",), "at": ("Austria",), "ch": ("Switzerland",), "uk": ("UK", "United Kingdom"),
@@ -50,6 +53,7 @@ FREE_TV_GROUPS: dict[str, tuple[str, ...]] = {
     "fi": ("Finland",), "pl": ("Poland",), "pt": ("Portugal",), "us": ("USA", "United States"),
 }
 
+# iptv-org categories offered in the TV page
 TV_CATEGORIES = {
     "news": "Nachrichten", "documentary": "Dokumentation", "music": "Musik",
     "kids": "Kinder", "science": "Wissenschaft", "culture": "Kultur", "sports": "Sport",
@@ -59,8 +63,10 @@ TV_CATEGORIES = {
 
 @dataclass
 class Station:
+    """A radio or TV station (sent to the UI as dict)."""
+
     name: str
-    url: str
+    url: str                    # stream URL (or "srg:<urn>", resolved on playback)
     kind: str = "radio"         # radio | tv
     country: str = ""
     tags: str = ""
@@ -69,45 +75,42 @@ class Station:
     bitrate: int = 0
     uuid: str = ""
     group: str = ""
-    epg_id: str = ""            # Kanal-ID für den Programmführer (tvg-id)
-    user_agent: str = ""        # besondere Anfrage-Header aus der Senderliste
+    epg_id: str = ""            # channel ID for the programme guide (tvg-id)
+    user_agent: str = ""        # special request headers from the station list
     referrer: str = ""
-    popularity: int = 0
+    popularity: int = 0         # for sorting (clicks + votes on radio-browser)
 
     def to_dict(self) -> dict:
+        """All fields as dict (JSON for the UI)."""
         return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "Station":
-        fields = cls.__dataclass_fields__
-        return cls(**{k: v for k, v in data.items() if k in fields})
 
 
 def _get(url: str, timeout: float = TIMEOUT) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with net.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    """GET request with the app's user agent (default fetch function of this module)."""
+    return net.http_get(url, timeout=timeout)
 
 
-# --------------------------------------------------------------------------- Radio
+# --------------------------------------------------------------------------- radio
 
 class RadioBrowser:
+    """Client for the radio-browser.info API with automatic server selection."""
+
     def __init__(self) -> None:
-        self._server: str | None = None
+        self._server: str | None = None      # last server that answered
         self._servers: list[str] = []
-        self._servers_time = 0.0
+        self._servers_time = 0.0             # time of the last server list update
 
     def servers(self) -> list[str]:
-        """Verfügbare API-Server (eine Stunde zwischengespeichert)."""
+        """Available API servers in random order (cached for one hour)."""
         if self._servers and time.time() - self._servers_time < 3600:
             return list(self._servers)
         hosts: list[str] = []
-        try:   # 1. offizielle Serverliste
+        try:   # 1. official server list
             data = json.loads(_get("https://all.api.radio-browser.info/json/servers", timeout=8))
             hosts = [d["name"] for d in data if isinstance(d, dict) and d.get("name")]
         except Exception:
             pass
-        if not hosts:   # 2. DNS – Namen nur, wenn sie sich auch wieder auflösen lassen (macOS!)
+        if not hosts:   # 2. DNS – only names that can be resolved again (reverse lookup fails on macOS)
             try:
                 for info in socket.getaddrinfo("all.api.radio-browser.info", 443, proto=socket.IPPROTO_TCP):
                     try:
@@ -118,13 +121,14 @@ class RadioBrowser:
                         pass
             except OSError:
                 pass
-        hosts = list(dict.fromkeys(hosts))
-        random.shuffle(hosts)
+        hosts = list(dict.fromkeys(hosts))   # remove duplicates, keep order
+        random.shuffle(hosts)                # spread the load as the API documentation asks
         self._servers = hosts + [h for h in RADIO_BROWSER_FALLBACK if h not in hosts]
         self._servers_time = time.time()
         return list(self._servers)
 
     def _request(self, path: str, params: dict | None = None):
+        """JSON request to the last working server, then to the others in turn."""
         query = "?" + urllib.parse.urlencode(params) if params else ""
         candidates = list(dict.fromkeys(([self._server] if self._server else []) + self.servers()))
         errors: list[str] = []
@@ -133,7 +137,7 @@ class RadioBrowser:
                 data = json.loads(_get(f"https://{host}/json/{path}{query}"))
                 self._server = host
                 return data
-            except Exception as exc:  # nächsten Server versuchen
+            except Exception as exc:  # try the next server
                 errors.append(f"{host}: {getattr(exc, 'reason', exc)}")
                 if host == self._server:
                     self._server = None
@@ -142,6 +146,7 @@ class RadioBrowser:
 
     @staticmethod
     def _to_station(d: dict) -> Station:
+        """Converts a radio-browser station record."""
         return Station(
             name=(d.get("name") or "").strip(),
             url=d.get("url_resolved") or d.get("url") or "",
@@ -156,6 +161,7 @@ class RadioBrowser:
         )
 
     def search(self, name: str = "", country: str = "", tag: str = "", limit: int = 200) -> list[Station]:
+        """Searches stations by name, country code and/or tag (most popular first)."""
         params = {
             "limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true",
         }
@@ -169,13 +175,14 @@ class RadioBrowser:
         return [self._to_station(d) for d in data if d.get("url_resolved") or d.get("url")]
 
     def top(self, limit: int = 100, country: str = "") -> list[Station]:
+        """The most-clicked stations (of a country, if given)."""
         if country:
             return self.search(country=country, limit=limit)
         data = self._request(f"stations/topclick/{limit}", {"hidebroken": "true"})
         return [self._to_station(d) for d in data]
 
     def count_click(self, uuid: str) -> None:
-        """Meldet einen Abruf (vom Radio-Browser-Projekt erwünscht)."""
+        """Reports that a station is played (requested by the radio-browser project for its statistics)."""
         if uuid:
             try:
                 self._request(f"url/{uuid}")
@@ -185,30 +192,35 @@ class RadioBrowser:
 
 # --------------------------------------------------------------------------- TV
 
-# Markierungen in Senderlisten (z. B. Free-TV): Ⓖ Geoblocking, Ⓢ nicht rund um die Uhr, Ⓨ YouTube
+# Markers in station lists (e.g. Free-TV): Ⓖ geo-blocked, Ⓢ not around the clock, Ⓨ YouTube
 _MARKERS = {"Ⓖ": "Geoblocking", "Ⓢ": "nicht rund um die Uhr", "Ⓨ": "YouTube"}
-_CIRCLED_RE = re.compile("[\u24b6-\u24e9]")
+_CIRCLED_RE = re.compile("[\u24b6-\u24e9]")   # all circled letters Ⓐ…ⓩ
+# YouTube pages are not directly playable streams
 _UNPLAYABLE_RE = re.compile(r"^https?://(www\.)?(youtube\.com|youtu\.be)/", re.IGNORECASE)
 
 
-# --- Radiosender in TV-Listen erkennen -------------------------------------------------------
+# --- recognising radio stations in TV lists -------------------------------------------------
 _RADIO_URL_RE = re.compile(
     r"(streamtheworld\.com|sharp-stream\.com|icecast|shoutcast|radiohost|laut\.fm|streams\.radio|"
     r"radioplayer|/listen(\.|/|$)|;stream|\.(mp3|aac|ogg|opus|pls)(\?|$))", re.IGNORECASE)
 _RADIO_NAME_RE = re.compile(r"\b(radio|fm|hörfunk|webradio)\b", re.IGNORECASE)
 _TV_NAME_RE = re.compile(r"\b(tv|television|televisión|télévision|tele|fernsehen|visual|video|kanal|channel)\b",
                          re.IGNORECASE)
-# Fernsehsender mit „Radio“ im Namen
+# TV broadcasters with "Radio" in their name
 _TV_BROADCASTERS = ("radiobremen", "radiotelevision", "radiotelevizija", "radiotelevisione", "radiocanada",
                     "radiotelevisao")
 
 
 def looks_like_radio(name: str, url: str) -> bool:
-    """True, wenn ein Eintrag einer TV-Liste vermutlich ein reiner Radiosender ist."""
+    """True if an entry of a TV list is probably a pure radio station.
+
+    TV lists contain quite a few audio-only streams. TV hints (name, resolution
+    like "(720p)", "tv"/"video" in the path) win over radio hints.
+    """
     if normalize_name(name).startswith(_TV_BROADCASTERS):
         return False
     path = url.split("?", 1)[0].lower()
-    tv_hint = (bool(_TV_NAME_RE.search(name)) or bool(re.search(r"\(\d{3,4}p\)", name))   # „(720p)“ = Bild
+    tv_hint = (bool(_TV_NAME_RE.search(name)) or bool(re.search(r"\(\d{3,4}p\)", name))   # "(720p)" = picture
                or "tv" in path.split("//", 1)[-1].split("/", 1)[-1] or "video" in path)
     if tv_hint:
         return False
@@ -216,10 +228,11 @@ def looks_like_radio(name: str, url: str) -> bool:
 
 
 def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[Station]:
+    """Converts an IPTV M3U list into stations (radio entries in TV lists are re-labelled)."""
     result = []
     for e in parse_m3u(text):
         if "://" not in e.url or _UNPLAYABLE_RE.match(e.url):
-            continue   # YouTube-Seiten sind keine direkt abspielbaren Streams
+            continue   # YouTube pages are not directly playable streams
         raw = e.title or e.attrs.get("tvg-name", "") or e.url
         notes = [label for mark, label in _MARKERS.items() if mark in raw]
         name = _CIRCLED_RE.sub("", raw).strip()
@@ -238,11 +251,12 @@ def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[St
     return result
 
 
+# EPG addresses in the #EXTM3U header (both spellings are common)
 _EPG_HEADER_RE = re.compile(r'(?:x-tvg-url|url-tvg)="([^"]+)"', re.IGNORECASE)
 
 
 def m3u_epg_urls(text: str) -> list[str]:
-    """EPG-Adressen (XMLTV) aus dem Kopf einer M3U-Liste (#EXTM3U x-tvg-url="…")."""
+    """EPG addresses (XMLTV) from the header of an M3U list (#EXTM3U x-tvg-url="…")."""
     head = next((line for line in text.splitlines()[:5] if line.startswith("#EXTM3U")), "")
     urls: list[str] = []
     for m in _EPG_HEADER_RE.findall(head):
@@ -251,12 +265,13 @@ def m3u_epg_urls(text: str) -> list[str]:
 
 
 def fetch_iptv_org_country(code: str) -> list[Station]:
+    """iptv-org list of a country."""
     text = _get(IPTV_COUNTRY_URL.format(code=code)).decode("utf-8", errors="replace")
     return stations_from_m3u(text, "tv", code)
 
 
 def fetch_free_tv(code: str) -> list[Station]:
-    """Kuratierte Liste frei empfangbarer Sender (github.com/Free-TV/IPTV), nach Land gefiltert."""
+    """Curated list of free-to-air channels (github.com/Free-TV/IPTV), filtered by country."""
     groups = FREE_TV_GROUPS.get(code)
     if not groups:
         return []
@@ -265,12 +280,13 @@ def fetch_free_tv(code: str) -> list[Station]:
 
 
 def filter_free_tv(stations: list[Station], groups: tuple[str, ...]) -> list[Station]:
+    """Keeps the stations whose (first) group is one of the country names."""
     wanted = {g.lower() for g in groups}
     return [s for s in stations if s.group.split(";")[0].strip().lower() in wanted]
 
 
 def merge_stations(*lists: list[Station]) -> list[Station]:
-    """Führt Senderlisten zusammen; doppelte Sender (gleicher Name/Stream) nur einmal."""
+    """Merges station lists; duplicate stations (same name or stream) appear only once."""
     seen_names: set[str] = set()
     seen_urls: set[str] = set()
     result = []
@@ -285,9 +301,10 @@ def merge_stations(*lists: list[Station]) -> list[Station]:
     return result
 
 
-# Sender, die in den Listen fehlen, deren Streams aber nach demselben Schema wie bereits
-# gelistete Sender erreichbar sein können (z. B. SAT.1 neben SAT.1 Gold beim slowakischen
-# Kabelnetzbetreiber Antik). Sie erscheinen nur, wenn eine der Adressen tatsächlich antwortet.
+# Stations missing from the lists whose streams may be reachable with the same scheme as
+# listed stations (e.g. SAT.1 next to SAT.1 Gold at the Slovak cable operator Antik).
+# They only appear if one of the addresses actually answers.
+# Format: country → [(name, EPG ID, candidate URLs)]
 TV_CANDIDATES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
     "de": [
         ("SAT.1", "SAT1.de@SD", (
@@ -300,6 +317,7 @@ TV_CANDIDATES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
 
 
 def _is_playlist(url: str, get=None) -> bool:
+    """True if the URL answers with an HLS playlist."""
     try:
         data = (get or (lambda u: _get(u, timeout=6)))(url)
     except Exception:
@@ -308,7 +326,7 @@ def _is_playlist(url: str, get=None) -> bool:
 
 
 def probe_candidates(code: str, present: list[Station], get=None) -> list[Station]:
-    """Prüft die Kandidaten für ein Land; liefert die erreichbaren (nicht schon gelisteten) Sender."""
+    """Checks the candidates of a country; returns the reachable stations not listed yet."""
     from concurrent.futures import ThreadPoolExecutor
 
     have = {normalize_name(s.name) for s in present}
@@ -329,12 +347,12 @@ def probe_candidates(code: str, present: list[Station], get=None) -> list[Statio
 
 
 def fetch_tv_country(code: str) -> list[Station]:
-    """iptv-org-Länderliste, ergänzt um die kuratierte Free-TV-Liste (sofern erreichbar)."""
+    """iptv-org country list, merged with the curated Free-TV list (if reachable)."""
     lists, errors = [], []
     for fetch in (fetch_free_tv, fetch_iptv_org_country):
         try:
             lists.append(fetch(code))
-        except Exception as exc:  # eine Quelle darf ausfallen
+        except Exception as exc:  # one source may fail
             errors.append(exc)
     if not lists:
         raise errors[0]
@@ -345,6 +363,7 @@ def fetch_tv_country(code: str) -> list[Station]:
 
 
 def fetch_tv_category(code: str) -> list[Station]:
+    """iptv-org list of a category (news, music …)."""
     text = _get(IPTV_CATEGORY_URL.format(code=code)).decode("utf-8", errors="replace")
     stations = stations_from_m3u(text, "tv")
     stations.sort(key=lambda s: s.name.lower())
@@ -352,40 +371,46 @@ def fetch_tv_category(code: str) -> list[Station]:
 
 
 def fetch_m3u_url(url: str, kind: str = "tv") -> tuple[list[Station], list[str]]:
-    """Lädt eine M3U-Liste; liefert Sender und ggf. darin angegebene EPG-Adressen."""
+    """Loads an M3U list; returns its stations and the EPG addresses given in it."""
     text = _get(url).decode("utf-8", errors="replace")
     return stations_from_m3u(text, kind), m3u_epg_urls(text)
 
 
-# --------------------------------------------------------------------------- Namen vergleichen
+# --------------------------------------------------------------------------- comparing names
 
+# Transliteration of common accented letters (used for name comparison only)
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "é": "e", "è": "e", "á": "a",
                           "í": "i", "ó": "o", "ú": "u", "ñ": "n"})
+# Quality suffixes and bracketed additions that do not identify a station
 _QUALITY_RE = re.compile(r"\b(hd|sd|fhd|uhd|4k|720p|1080p|\(\d+p\)|\[.*?\]|\(.*?\))", re.IGNORECASE)
 
 
 def name_tokens(name: str) -> list[str]:
+    """Lower-case words of a station name without quality suffixes and "@…" (EPG IDs)."""
     text = name.split("@")[0].lower().translate(_UMLAUTS)
     text = _QUALITY_RE.sub(" ", text)
     return re.findall(r"[a-z0-9]+", text)
 
 
 def normalize_name(name: str) -> str:
-    """„Das Erste HD“, „das-erste“ und „DasErste.de@SD“ werden vergleichbar."""
+    """Comparison key: "Das Erste HD", "das-erste" and "DasErste.de@SD" become comparable."""
     return "".join(name_tokens(name))
 
 
-# --------------------------------------------------------------------------- Radio-Sammlungen
+# --------------------------------------------------------------------------- radio collections
 
 @dataclass(frozen=True)
 class Collection:
+    """A hand-picked group of radio stations, resolved via radio-browser."""
+
     key: str
     label: str
-    country: str                    # ISO-Code für radio-browser (DE, GB, IE)
-    names: tuple[str, ...] = ()     # gezielt gesuchte Sender
-    tags: tuple[str, ...] = ()      # zusätzlich alle Sender mit diesen Schlagwörtern
+    country: str                    # ISO code for radio-browser (DE, GB, IE)
+    names: tuple[str, ...] = ()     # stations searched by name
+    tags: tuple[str, ...] = ()      # additionally all stations with these tags
 
 
+# Collections offered in the radio page
 RADIO_COLLECTIONS: dict[str, Collection] = {c.key: c for c in (
     Collection("de-campus", "Hochschulradios (Deutschland)", "DE", (
         "Radio Q", "CT das radio", "Hertz 87.9", "eldoradio*", "Campus FM", "Hochschulradio Düsseldorf",
@@ -437,7 +462,7 @@ RADIO_COLLECTIONS: dict[str, Collection] = {c.key: c for c in (
 
 
 def best_match(wanted: str, candidates: list[Station]) -> Station | None:
-    """Wählt aus Suchergebnissen den passendsten Sender (exakter Name vor Teiltreffer, dann Beliebtheit)."""
+    """Picks the best matching station from search results (exact name before partial match, then popularity)."""
     target, want = normalize_name(wanted), name_tokens(wanted)
     if not target:
         return None
@@ -448,11 +473,11 @@ def best_match(wanted: str, candidates: list[Station]) -> Station | None:
             continue
         n = len(want)
         if name == target:
-            rank = 0                                   # gleicher Name (ohne Leer-/Sonderzeichen)
+            rank = 0                                   # same name (ignoring spaces/punctuation)
         elif have[:n] == want:
-            rank = 1                                   # „Radio Q“ → „Radio Q 90.9“, nicht „Radio Queen“
+            rank = 1                                   # "Radio Q" → "Radio Q 90.9", not "Radio Queen"
         elif any(have[i:i + n] == want for i in range(1, len(have) - n + 1)):
-            rank = 2                                   # ganze Wörter mitten im Namen
+            rank = 2                                   # whole words in the middle of the name
         else:
             continue
         scored.append((rank, -st.popularity, len(name), st))
@@ -461,7 +486,7 @@ def best_match(wanted: str, candidates: list[Station]) -> Station | None:
 
 
 def fetch_collection(radio: RadioBrowser, col: Collection, workers: int = 6) -> list[Station]:
-    """Löst eine Sammlung über radio-browser auf (gezielte Namen zuerst, dann Schlagwörter)."""
+    """Resolves a collection via radio-browser (named stations first, then tags), in parallel."""
     from concurrent.futures import ThreadPoolExecutor
 
     errors: list[Exception] = []
@@ -492,16 +517,18 @@ def fetch_collection(radio: RadioBrowser, col: Collection, workers: int = 6) -> 
     return stations
 
 
-# --------------------------------------------------------------------------- SRG SSR (Schweiz)
-# Offizielle Livestreams von SRF, RTS und RSI über die öffentliche Schnittstelle der
-# Play-Angebote. Die Streams sind nur in der Schweiz abrufbar (Geoblocking).
+# --------------------------------------------------------------------------- SRG SSR (Switzerland)
+# Official live streams of SRF, RTS and RSI via the public interface of the Play
+# services. The streams are only available in Switzerland (geo-blocking).
 
 SRG_API = "https://il.srgssr.ch/integrationlayer/2.0"
 SRG_TOKEN_URL = "https://tp.srgssr.ch/akahd/token?acl=*"
+# Business units: German-, French- and Italian-speaking Switzerland
 SRG_UNITS = {"srf": "SRF", "rts": "RTS", "rsi": "RSI"}
 
 
 def fetch_srg_livestreams(get=_get) -> list[Station]:
+    """Live TV streams of all SRG units; the URL "srg:<urn>" is resolved on playback."""
     stations, errors = [], []
     for bu, label in SRG_UNITS.items():
         try:
@@ -524,7 +551,10 @@ def fetch_srg_livestreams(get=_get) -> list[Station]:
 
 
 def resolve_srg(urn: str, get=_get) -> str:
-    """Ermittelt die aktuelle HLS-Adresse (ohne Kopierschutz) eines SRG-Livestreams."""
+    """Determines the current HLS address (without DRM) of an SRG live stream.
+
+    Raises PermissionError if the stream is geo-blocked or only offered with DRM.
+    """
     comp = json.loads(get(f"{SRG_API}/mediaComposition/byUrn/{urn}.json"))
     chapters = comp.get("chapterList") or []
     chapter = next((c for c in chapters if c.get("urn") == comp.get("chapterUrn")), chapters[0] if chapters else {})
@@ -536,9 +566,9 @@ def resolve_srg(urn: str, get=_get) -> str:
                  if r.get("protocol") in ("HLS", "HLS-DVR") and not r.get("drmList")]
     if not resources:
         raise PermissionError("Dieser Sender wird nur mit Kopierschutz angeboten.")
-    resources.sort(key=lambda r: {"HD": 0, "SD": 1}.get(r.get("quality"), 2))
+    resources.sort(key=lambda r: {"HD": 0, "SD": 1}.get(r.get("quality"), 2))   # best quality first
     url = resources[0]["url"]
-    if resources[0].get("tokenType") == "AKAMAI":
+    if resources[0].get("tokenType") == "AKAMAI":   # the CDN requires a short-lived token
         token = json.loads(get(SRG_TOKEN_URL)).get("token", {}).get("authparams")
         if token:
             url += ("&" if "?" in url else "?") + token

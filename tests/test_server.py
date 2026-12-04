@@ -1,4 +1,4 @@
-"""Tests des HTTP-Backends, das die Electron-Oberfläche nutzt."""
+"""Tests of the HTTP backend used by the Electron interface."""
 
 import json
 import shutil
@@ -73,7 +73,7 @@ def test_library_scan_playlists_and_media(backend, make_audio, tmp_path):
     pl = backend("/api/playlists", {"name": "Liste", "ids": [tracks[1]["id"]]})
     assert [t["title"] for t in backend(f"/api/playlists/{pl['id']}")] == ["Zwei"]
 
-    # Datei-Auslieferung mit Range-Unterstützung (für <video>/<audio>)
+    # file delivery with Range support (for <video>/<audio>)
     path = tracks[0]["path"]
     resp, content = backend(f"/media?path={urllib.request.quote(path)}", headers={"Range": "bytes=0-99"}, raw=True)
     assert resp.status == 206 and len(content) == 100
@@ -91,7 +91,7 @@ def test_probe_and_transcode_stream(backend, tmp_path):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=4:r=25",
                     "-f", "lavfi", "-i", "sine=d=4", "-c:v", "mpeg4", "-c:a", "ac3", str(src)], check=True)
     info = backend("/api/video/probe", {"url": str(src)})
-    assert info["has_video"] and not info["direct"]       # MPEG-4 Part 2 + AC3 kann Chromium nicht
+    assert info["has_video"] and not info["direct"]       # Chromium cannot play MPEG-4 Part 2 + AC3
     assert 3.5 < info["duration"] < 4.5
 
     session = backend("/api/video/session", {"url": str(src), "start": 1, "video_codec": info["video_codec"]})

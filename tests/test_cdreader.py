@@ -1,4 +1,4 @@
-"""Direktes Lesen von Audio-CDs – mit einem Testleser statt eines echten Laufwerks."""
+"""Direct reading of audio CDs – with a test reader instead of a real drive."""
 
 import ctypes
 import json
@@ -12,11 +12,11 @@ from mediaverse.core.cd import CdInfo, CdTrack
 from mediaverse.core.discs import Drive
 from mediaverse.core.mpv_backend import load_mpv
 
-SECTORS = 75 * 4  # 4 Sekunden
+SECTORS = 75 * 4  # 4 seconds
 
 
 class FakeReader:
-    """Liefert Sektoren aus einer PCM-Datei, deren Pfad als „Gerät“ übergeben wird."""
+    """Returns sectors from a PCM file whose path is passed as "device"."""
 
     def __init__(self, device):
         self.data = open(device, "rb").read()
@@ -34,7 +34,7 @@ class FakeReader:
 
 @pytest.fixture
 def pcm(tmp_path):
-    # erkennbares Muster: jeder Sektor beginnt mit seiner Nummer
+    # recognisable pattern: every sector starts with its number
     data = b"".join(i.to_bytes(4, "little") * (cdreader.SECTOR_BYTES // 4) for i in range(SECTORS))
     path = tmp_path / "disc.pcm"
     path.write_bytes(data)
@@ -43,7 +43,7 @@ def pcm(tmp_path):
 
 def test_linux_ioctl_struct_layout():
     if ctypes.sizeof(ctypes.c_void_p) == 8:
-        assert ctypes.sizeof(cdreader.CdAudioReader._ReadAudio) == 24   # wie struct cdrom_read_audio
+        assert ctypes.sizeof(cdreader.CdAudioReader._ReadAudio) == 24   # like struct cdrom_read_audio
 
 
 def test_wav_stream_and_ranges(pcm):
@@ -74,7 +74,7 @@ def backend(tmp_path, monkeypatch):
     api = Api(Settings(tmp_path / "home" / "s.json"), Library(tmp_path / "home" / "l.db"))
     server = Server(api, "tok")
     server.cd_reader_factory = FakeReader
-    # direktes Lesen auch auf Systemen simulieren, die es sonst nicht nutzen (macOS liest AIFF-Dateien)
+    # simulate direct reading also on systems that do not use it otherwise (macOS reads AIFF files)
     monkeypatch.setattr(cdreader, "supported", lambda: True)
     api.base_url, api.token = f"http://127.0.0.1:{server.port}", "tok"
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -94,7 +94,7 @@ def test_cd_items_use_direct_reader_without_cdda(backend, pcm):
     with urllib.request.urlopen(req) as resp:
         assert resp.status == 206
         body = resp.read()
-    assert body == pcm.read_bytes()[150 * 2352: 151 * 2352]   # erster Sektor von Titel 2
+    assert body == pcm.read_bytes()[150 * 2352: 151 * 2352]   # first sector of track 2
 
 
 @pytest.mark.skipif(load_mpv() is None, reason="libmpv nicht installiert")

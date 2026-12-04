@@ -1,4 +1,4 @@
-"""DAB+ (welle-cli) und DVB-T2 (Kanallisten, Netzwerk-Tuner)."""
+"""DAB+ (welle-cli) and DVB-T2 (channel lists, network tuners)."""
 
 import json
 import sys
@@ -16,7 +16,7 @@ def test_dab_scan_and_play_with_welle_cli(tmp_path, monkeypatch):
     import subprocess
     trace = tmp_path / "welle.log"
     monkeypatch.setenv("FAKE_WELLE_LOG", str(trace))
-    # das Testskript mit demselben Python starten wie den Test (nicht über die Shebang-Zeile)
+    # run the test script with the same Python as the test (not via its shebang line)
     rx = antenna.DabReceiver(tmp_path / "dab.json", lambda k, d="": str(FAKE) if k == "welle_cli_path" else d,
                              popen=lambda cmd, **kw: subprocess.Popen([sys.executable, *cmd], **kw), wait=1.2)
     assert rx.tool() == str(FAKE)
@@ -30,12 +30,12 @@ def test_dab_scan_and_play_with_welle_cli(tmp_path, monkeypatch):
         ("ANTENNE BAYERN", "11D", "0x1001"), ("Deutschlandfunk", "5C", "0xd210"), ("Dlf Kultur", "5C", "0xd220")]
     assert rx.stations[1]["ensemble"] == "DR Deutschland"
     assert json.loads((tmp_path / "dab.json").read_text())[0]["name"] == "ANTENNE BAYERN"
-    assert not rx.running()                                   # nach dem Suchlauf beendet
+    assert not rx.running()                                   # stopped after the scan
     try:
         url = rx.play_url("5C", "0xd220")
         assert url.endswith("/mp3/0xd220") and rx.channel == "5C"
         assert rx.now_playing("0xd220") == "Konzert am Abend"
-        rx.play_url("11D", "0x1001")                          # Kanalwechsel ohne Neustart
+        rx.play_url("11D", "0x1001")                          # channel switch without restart
         assert rx.channel == "11D" and rx.now_playing("0x1001").startswith("Queen")
     finally:
         rx.stop()

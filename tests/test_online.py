@@ -1,4 +1,4 @@
-"""Videoportale und Mediatheken über yt-dlp – ohne Internet (lokale Testseiten)."""
+"""Video portals and broadcaster libraries via yt-dlp – without internet (local test pages)."""
 
 import json
 import shutil
@@ -53,7 +53,7 @@ def test_supported_sites():
 
 @pytest.fixture
 def site(tmp_path):
-    """Lokale „Mediathek“: Seite mit <video>, Seite mit <audio>, getrennte Video-/Tonspur."""
+    """Local "broadcaster library": page with <video>, page with <audio>, separate video/audio tracks."""
     ff = ["ffmpeg", "-loglevel", "error", "-y"]
     subprocess.run(ff + ["-f", "lavfi", "-i", "testsrc=s=320x240:d=4:r=25", "-f", "lavfi", "-i", "sine=d=4",
                          "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",

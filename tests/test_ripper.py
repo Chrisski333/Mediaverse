@@ -10,7 +10,7 @@ pytestmark = pytest.mark.skipif(load_mpv() is None, reason="libmpv nicht install
 
 @pytest.mark.parametrize("fmt", sorted(FORMATS))
 def test_rip_from_aiff_source(tmp_path, make_audio, fmt):
-    """Simuliert eine macOS-Audio-CD (Track liegt als AIFF vor) und rippt in jedes Format."""
+    """Simulates a macOS audio CD (track available as AIFF) and rips to every format."""
     import mutagen
 
     src = make_audio("cd/1 Audio Track.aiff", seconds=2)
@@ -31,7 +31,7 @@ def test_rip_from_aiff_source(tmp_path, make_audio, fmt):
 
 
 def test_oga_falls_back_to_builtin_vorbis_encoder(tmp_path, make_audio, monkeypatch):
-    """Ohne libvorbis (z. B. Homebrew) wird FFmpegs eingebauter Vorbis-Encoder verwendet."""
+    """Without libvorbis (e.g. Homebrew) FFmpeg's built-in Vorbis encoder is used."""
     import dataclasses
     import mutagen
 
@@ -57,7 +57,7 @@ def ffprobe_tags(path):
                           str(path)], capture_output=True, text=True).stdout
     data = json.loads(out)
     tags = dict(data.get("format", {}).get("tags", {}))
-    for stream in data.get("streams", []):       # Ogg: Tags hängen am Audio-Stream (nicht am Cover-Bild)
+    for stream in data.get("streams", []):       # Ogg: tags belong to the audio stream (not to the cover image)
         if stream.get("codec_type") == "audio":
             tags.update(stream.get("tags", {}))
     return {k.lower(): v for k, v in tags.items()}
@@ -65,7 +65,7 @@ def ffprobe_tags(path):
 
 @pytest.mark.parametrize("fmt", sorted(FORMATS))
 def test_ripped_files_contain_all_metadata(tmp_path, make_audio, fmt):
-    """Metadaten der CD landen in jeder Datei – geprüft mit mutagen und unabhängig mit ffprobe."""
+    """The CD metadata ends up in every file – checked with mutagen and independently with ffprobe."""
     import mutagen
 
     src = make_audio("cd/1 Audio Track.aiff", seconds=2)
@@ -82,13 +82,13 @@ def test_ripped_files_contain_all_metadata(tmp_path, make_audio, fmt):
     assert str(tags.get("date", "")).startswith("2021")
     assert str(tags.get("track", tags.get("tracknumber", ""))).split("/")[0] == "3"
     if fmt == "mp3":
-        assert mutagen.File(str(target)).tags.version[:2] == (2, 3)   # für Windows lesbar
+        assert mutagen.File(str(target)).tags.version[:2] == (2, 3)   # readable by Windows
     if fmt == "wav":
         raw = target.read_bytes()
-        # Windows-Explorer: RIFF-INFO hinter den Audiodaten, Texte in Windows-1252, ID3 dahinter
+        # Windows Explorer: RIFF INFO after the audio data, texts in Windows-1252, ID3 behind it
         assert raw.index(b"data") < raw.index(b"LIST") < raw.index(b"id3 ")
         assert b"INAM" in raw and raw.count(b"RIFF") == 1
-        assert mutagen.File(str(target)).info.length > 1.5             # Datei bleibt gültig
+        assert mutagen.File(str(target)).info.length > 1.5             # file stays valid
 
 
 def test_wav_info_text_is_windows_1252():

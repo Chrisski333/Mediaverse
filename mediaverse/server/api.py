@@ -1,9 +1,15 @@
-"""API-Logik des Backends (ohne HTTP-Details)."""
+"""API logic of the backend (without HTTP details).
+
+``Api`` bundles all functions the user interface can call; ``httpserver`` maps the
+HTTP routes onto its methods. Long-running work (library scan, ripping, EPG
+download, DAB scan) runs in background threads and reports its progress as events
+on the ``EventBus`` (delivered to the UI via server-sent events).
+"""
 
 from __future__ import annotations
 
-import sys
 import json
+import sys
 import threading
 import time
 import urllib.parse
@@ -29,28 +35,34 @@ from mediaverse.settings import DEFAULTS, Settings
 
 
 class ApiError(Exception):
+    """Error with a message for the user and the HTTP status code to answer with."""
+
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
 
 
 def item_dict(item: MediaItem) -> dict:
+    """Queue entry as JSON-compatible dict (including the display title)."""
     d = asdict(item)
     d["display_title"] = item.display_title
     return d
 
 
 def track_dict(t: Track) -> dict:
+    """Library track as dict, with the ready-made queue entry in "item"."""
     d = asdict(t)
     d["item"] = item_dict(t.to_media_item())
     return d
 
 
 def drive_dict(d: Drive) -> dict:
+    """Drive as dict (including the German name of the medium type)."""
     return {**asdict(d), "type_label": d.type_label}
 
 
 def cd_dict(info: CdInfo, device: str) -> dict:
+    """Audio CD information for the UI (TOC, metadata, alternative MusicBrainz releases)."""
     return {
         "device": device, "disc_id": info.disc_id, "album": info.album, "artist": info.artist,
         "year": info.year, "genre": info.genre, "cover_url": info.cover_url,
@@ -64,6 +76,8 @@ def cd_dict(info: CdInfo, device: str) -> dict:
 
 
 class Api:
+    """All backend functions offered to the user interface."""
+
     def __init__(self, settings: Settings, library: Library) -> None:
         self.settings = settings
         self.library = library
@@ -71,25 +85,29 @@ class Api:
         self.audio = AudioEngine(self.bus, settings)
         self.sessions = TranscodeSessions()
         self.radio = streams.RadioBrowser()
-        self.cds: dict[str, tuple[CdInfo, Drive]] = {}
+        self.cds: dict[str, tuple[CdInfo, Drive]] = {}   # device → (TOC/metadata, drive) of read CDs
         self._scan_lock = threading.Lock()
         self._scanning = False
-        self._rip_cancel: threading.Event | None = None
+        self._rip_lock = threading.Lock()
+        self._rip_cancel: threading.Event | None = None   # set while a rip is running
         self.epg = EpgStore(data_dir() / "epg")
         self.recorder = Recorder(self.bus, settings, library)
-        self.epg_playlist_urls: list[str] = []   # EPG-Adressen aus geladenen M3U-Listen
+        self.epg_playlist_urls: list[str] = []   # EPG addresses from loaded M3U lists
         self.dab = antenna.DabReceiver(data_dir() / "dab.json", lambda k, d="": self.settings.get(k) or d)
         self.dvb = antenna.DvbTuner(data_dir())
-        self.base_url = ""          # wird nach dem Start des HTTP-Servers gesetzt
-        self.token = ""
+        self.base_url = ""          # set after the HTTP server has started
+        self.token = ""             # access token of the HTTP server (for CD audio URLs)
 
-    # ------------------------------------------------------------------ Allgemein
+    # ------------------------------------------------------------------ general
 
     def state(self) -> dict:
+        """Overall state for the UI at startup (version, settings, formats, countries …)."""
         return {
             "app": APP_NAME, "version": __version__, "platform": sys.platform,
+            # Version of the Python running the backend (shown in the About dialog)
+            "python": sys.version.split()[0],
             "audio": self.audio.status(),
-            "settings": {k: self.settings.get(k) for k in DEFAULTS if k != "window_geometry"},
+            "settings": {k: self.settings.get(k) for k in DEFAULTS},
             "rip_formats": [{"key": f.key, "label": f.label, "lossless": f.lossless} for f in FORMATS.values()],
             "rip_qualities": QUALITY_LABELS,
             "tv_countries": streams.TV_COUNTRIES, "tv_categories": streams.TV_CATEGORIES,
@@ -98,6 +116,7 @@ class Api:
         }
 
     def set_settings(self, values: dict) -> dict:
+        """Stores settings; changed library folders are removed from or added to the library."""
         before = set(self.settings.get("library_folders"))
         for key, value in values.items():
             self.settings.set(key, value, save=False)
@@ -110,9 +129,10 @@ class Api:
                 self.scan()
         return self.state()
 
-    # ------------------------------------------------------------------ Mediathek
+    # ------------------------------------------------------------------ media library
 
     def scan(self) -> bool:
+        """Starts a library scan in the background; False if one is already running."""
         with self._scan_lock:
             if self._scanning:
                 return False
@@ -123,6 +143,7 @@ class Api:
             count = 0
             try:
                 self.bus.publish("scan.started", None)
+                # Report the progress only every 25 files to limit the number of events
                 count = self.library.scan(
                     folders, progress=lambda i, n, _f: (i % 25 == 0 or i == n)
                     and self.bus.publish("scan.progress", {"done": i, "total": n}))
@@ -136,27 +157,34 @@ class Api:
         return True
 
     def tracks(self, kind="audio", search="", order="artist") -> list[dict]:  # noqa: ANN001
+        """Library tracks of a kind (audio/video), filtered and sorted."""
         return [track_dict(t) for t in self.library.tracks(kind, search, order)]
 
     def album(self, name: str, artist: str) -> list[dict]:
+        """Tracks of an album."""
         return [track_dict(t) for t in self.library.album_tracks(name, artist)]
 
     def albums(self, search: str = "", artist: str | None = None) -> list[dict]:
+        """Albums (of an artist, if given)."""
         return [asdict(a) for a in self.library.albums(artist=artist, search=search)]
 
     def artists(self, search: str = "") -> list[dict]:
+        """Artists with their number of tracks."""
         return [{"name": n, "count": c} for n, c in self.library.artists(search)]
 
-    # ------------------------------------------------------------------ Öffnen
+    # ------------------------------------------------------------------ opening files
 
     def items_from_paths(self, paths: list[str]) -> list[dict]:
+        """Queue entries for opened/dropped files, folders, playlists and URLs."""
         return [item_dict(i) for i in self._collect(paths)]
 
     def _collect(self, paths: list[str]) -> list[MediaItem]:
+        """Expands paths: URLs, DVD/Blu-ray folders/ISOs, folders (recursively), playlists, files."""
         items: list[MediaItem] = []
         for p in paths:
             if "://" in p:
                 low = p.lower()
+                # HLS/DASH addresses are usually live TV, others radio or video files
                 kind = "tv" if any(x in low for x in (".m3u8", ".mpd", "/hls")) else (
                     "video" if media_kind(low.split("?")[0]) == "video" else "stream")
                 items.append(MediaItem(p, kind=kind if is_stream_url(p) else "video"))
@@ -191,29 +219,34 @@ class Api:
                                        meta["duration"], meta["cover"], kind))
         return items
 
-    # ------------------------------------------------------------------ Video
+    # ------------------------------------------------------------------ video
 
     def probe(self, url: str, options: dict | None = None) -> dict:
+        """Analyses a video (tracks, duration, chapters, direct playability)."""
         try:
             return probe(url, options)
         except Exception as exc:
             raise ApiError(str(exc), 422) from exc
 
     def thumbnail(self, path: str, duration: float | None) -> Path | None:
+        """Preview image of a video file."""
         return thumbnail(path, duration)
 
-    # ------------------------------------------------------------------ Discs
+    # ------------------------------------------------------------------ discs
 
     def drives(self) -> list[dict]:
+        """All optical drives with their medium."""
         return [drive_dict(d) for d in discs.list_drives()]
 
     def drive_from_folder(self, path: str) -> dict:
+        """Pseudo drive for a DVD/Blu-ray folder or ISO image."""
         d = discs.drive_from_folder(path)
         if d is None:
             raise ApiError("Der Ordner enthält weder VIDEO_TS (DVD) noch BDMV (Blu-ray).")
         return drive_dict(d)
 
     def disc_item(self, drive: dict, title: int | None = None) -> dict:
+        """Queue entry for a DVD/Blu-ray (``title`` = specific title, else the main menu)."""
         d = Drive(**{k: drive[k] for k in ("device", "name", "mount", "disc_type", "label")})
         url, opts = d.mpv_url(title)
         kind = "bluray" if d.disc_type == discs.BLURAY else "dvd"
@@ -221,16 +254,19 @@ class Api:
                                    options=opts))
 
     def eject(self, device: str) -> bool:
+        """Ejects the disc of a drive."""
         drive = next((d for d in discs.list_drives() if d.device == device), None)
         return discs.eject(drive) if drive else False
 
     def _drive(self, device: str) -> Drive:
+        """Current state of a drive (raises ApiError 404 if it is gone)."""
         drive = next((d for d in discs.list_drives() if d.device == device), None)
         if drive is None:
             raise ApiError("Laufwerk nicht gefunden", 404)
         return drive
 
     def cd_read(self, device: str) -> dict:
+        """Reads the TOC of an audio CD."""
         drive = self._drive(device)
         try:
             info = read_toc(drive)
@@ -240,11 +276,13 @@ class Api:
         return cd_dict(info, device)
 
     def _cd(self, device: str) -> tuple[CdInfo, Drive]:
+        """CD information (read on first use)."""
         if device not in self.cds:
             self.cd_read(device)
         return self.cds[device]
 
     def cd_lookup(self, device: str) -> dict:
+        """Looks the CD up at MusicBrainz and downloads its cover."""
         info, _drive = self._cd(device)
         try:
             found = lookup_musicbrainz(info)
@@ -256,12 +294,14 @@ class Api:
         return {"found": found, "cd": cd_dict(info, device)}
 
     def cd_release(self, device: str, index: int) -> dict:
+        """Switches to another of the MusicBrainz releases found."""
         info, _drive = self._cd(device)
         if 0 <= index < len(info.extra_releases):
             apply_release(info, info.extra_releases[index])
         return cd_dict(info, device)
 
     def _apply_cd_edits(self, info: CdInfo, edits: dict | None) -> None:
+        """Applies the album/track data edited by the user in the CD page."""
         if not edits:
             return
         info.album = edits.get("album", info.album)
@@ -274,6 +314,11 @@ class Api:
             t.artist = (e.get("artist") or info.artist).strip()
 
     def cd_items(self, device: str, edits: dict | None = None) -> list[dict]:
+        """Queue entries for all tracks of a CD, with the best playback method available.
+
+        macOS: the AIFF files of the volume; libmpv with CD support: cdda:// with the
+        track's time range; otherwise WAV streamed by our own sector reader.
+        """
         info, drive = self._cd(device)
         self._apply_cd_edits(info, edits)
         cover = getattr(info, "cover_file", None)
@@ -290,7 +335,7 @@ class Api:
                                                              "start": f"{start:.3f}",
                                                              "end": f"{start + t.duration:.3f}"}))
             elif cdreader.supported():
-                # libmpv ohne CD-Unterstützung (z. B. Windows): Backend liest die Sektoren selbst
+                # libmpv without CD support (e.g. Windows): the backend reads the sectors itself
                 query = urllib.parse.urlencode({"device": drive.device, "lba": t.offset - cdreader.LEAD_IN,
                                                 "count": t.length, "token": self.token})
                 items.append(MediaItem(f"{self.base_url}/cd/audio.wav?{query}", t.title, t.artist or info.artist,
@@ -301,8 +346,7 @@ class Api:
 
     def rip(self, device: str, numbers: list[int], fmt: str, quality: str, folder: str, template: str,
             edits: dict | None = None) -> bool:
-        if self._rip_cancel is not None:
-            raise ApiError("Es läuft bereits ein Rip-Vorgang.")
+        """Starts ripping the chosen tracks in the background (progress via "rip.*" events)."""
         if fmt not in FORMATS:
             raise ApiError("Unbekanntes Format")
         info, drive = self._cd(device)
@@ -319,9 +363,13 @@ class Api:
         cover_file = getattr(info, "cover_file", None)
         cover = Path(cover_file).read_bytes() if cover_file and Path(cover_file).exists() else None
         cancel = threading.Event()
-        self._rip_cancel = cancel
+        # Check and set under a lock: two quick clicks used to be able to start two rips
+        with self._rip_lock:
+            if self._rip_cancel is not None:
+                raise ApiError("Es läuft bereits ein Rip-Vorgang.")
+            self._rip_cancel = cancel
         bus = self.bus
-        used_targets: set[Path] = set()
+        used_targets: set[Path] = set()   # prevents identical titles from overwriting each other
 
         def work() -> None:
             written: list[str] = []
@@ -357,12 +405,14 @@ class Api:
         return True
 
     def rip_cancel(self) -> None:
+        """Cancels a running rip (the current track is discarded)."""
         if self._rip_cancel is not None:
             self._rip_cancel.set()
 
-    # ------------------------------------------------------------------ Radio & TV
+    # ------------------------------------------------------------------ radio & TV
 
     def radio_search(self, name: str = "", country: str = "", tag: str = "") -> list[dict]:
+        """Radio stations by search, or the most popular ones without search terms."""
         try:
             if not name and not tag:
                 result = self.radio.top(150, country)
@@ -373,9 +423,11 @@ class Api:
         return [s.to_dict() for s in result]
 
     def radio_collections(self) -> list[dict]:
+        """Available station collections."""
         return [{"key": c.key, "label": c.label} for c in streams.RADIO_COLLECTIONS.values()]
 
     def radio_collection(self, key: str) -> list[dict]:
+        """Stations of a collection (cached for 6 hours, resolving takes many requests)."""
         col = streams.RADIO_COLLECTIONS.get(key)
         if col is None:
             raise ApiError("Unbekannte Sammlung", 404)
@@ -390,7 +442,7 @@ class Api:
         try:
             stations = [st.to_dict() for st in streams.fetch_collection(self.radio, col)]
         except Exception as exc:
-            if cached:  # ohne Netz: letzte bekannte Liste verwenden
+            if cached:  # offline: use the last known list
                 return cached["stations"]
             raise ApiError(str(exc), 502) from exc
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -399,9 +451,11 @@ class Api:
         return stations
 
     def radio_click(self, uuid: str) -> None:
+        """Reports a played station to radio-browser (in the background)."""
         threading.Thread(target=self.radio.count_click, args=(uuid,), daemon=True).start()
 
     def tv(self, country: str = "", category: str = "", url: str = "") -> list[dict]:
+        """TV stations of an M3U address, a category, SRG or a country."""
         try:
             if url:
                 result, epg_urls = streams.fetch_m3u_url(url)
@@ -418,9 +472,10 @@ class Api:
             raise ApiError(str(exc), 502) from exc
         return [s.to_dict() for s in result]
 
-    # ------------------------------------------------------------------ Programmführer
+    # ------------------------------------------------------------------ programme guide
 
     def epg_sources(self, country: str = "") -> list[str]:
+        """EPG sources for a country: defaults, own sources and those of loaded M3U lists."""
         if not self.settings.get("epg_enabled"):
             return []
         code = {"gb": "uk", "srg": "ch"}.get(country.lower(), country.lower())
@@ -428,6 +483,7 @@ class Api:
                                   + self.epg_playlist_urls))
 
     def epg_now(self, country: str, stations: list[dict]) -> dict:
+        """Current/next programme of the given stations; starts loading missing sources."""
         loading = self.epg.ensure(self.epg_sources(country), on_done=lambda url, err: self.bus.publish(
             "epg.updated", {"url": url, "error": err}))
         items = {}
@@ -439,6 +495,7 @@ class Api:
                 "enabled": bool(self.settings.get("epg_enabled"))}
 
     def record_start(self, url: str, title: str, kind: str, options: dict | None) -> dict:
+        """Starts recording a radio/TV stream."""
         if url.startswith("srg:"):
             url = self.resolve_stream(url)["url"]
         if not url.startswith(("http://", "https://", "rtmp://", "rtsp://", "udp://", "rtp://", "mms://", "srt://")):
@@ -449,14 +506,16 @@ class Api:
             raise ApiError(f"Mitschnitt konnte nicht gestartet werden: {exc}", 500) from exc
 
     def record_stop(self, job_id: str) -> dict:
+        """Stops a recording."""
         try:
             return self.recorder.stop(job_id)
         except KeyError as exc:
             raise ApiError("Unbekannter Mitschnitt", 404) from exc
 
-    # ------------------------------------------------------------------ Antenne: DAB+ und DVB-T2
+    # ------------------------------------------------------------------ antenna: DAB+ and DVB-T2
 
     def antenna_state(self) -> dict:
+        """State of DAB+ receiver and DVB tuners for the antenna page."""
         tool = self.dab.tool()
         return {
             "dab": {"tool": tool, "running": self.dab.running(), "channel": self.dab.channel,
@@ -466,6 +525,7 @@ class Api:
         }
 
     def dab_scan(self, channels: list[str] | None = None) -> dict:
+        """Starts a DAB station scan."""
         if not self.dab.tool():
             raise ApiError("welle-cli wurde nicht gefunden. Bitte welle.io installieren "
                            "(bzw. den Pfad in den Einstellungen angeben).", 404)
@@ -473,12 +533,14 @@ class Api:
         return self.antenna_state()
 
     def dab_play(self, channel: str, sid: str) -> dict:
+        """Tunes a DAB station and returns its stream address."""
         try:
             return {"url": self.dab.play_url(channel, sid)}
         except RuntimeError as exc:
             raise ApiError(str(exc), 409) from exc
 
     def dvb_scan(self, country: str) -> dict:
+        """Starts a DVB-T2 station scan with w_scan2."""
         try:
             self.dvb.scan(country or self.settings.get("dvb_country") or "DE")
         except RuntimeError as exc:
@@ -486,6 +548,7 @@ class Api:
         return self.antenna_state()
 
     def dvb_import(self, path: str) -> dict:
+        """Imports a channels.conf."""
         try:
             self.dvb.import_conf(path)
         except (OSError, ValueError) as exc:
@@ -493,55 +556,63 @@ class Api:
         return self.antenna_state()
 
     def dvb_network(self, kind: str, address: str) -> dict:
+        """Adds a network tuner (HDHomeRun, Tvheadend)."""
         try:
             self.dvb.add_network(kind, address)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ApiError(f"Tuner nicht erreichbar: {exc}", 502) from exc
-        for src in self.dvb.sources:      # Programmführer von Tvheadend übernehmen
+        for src in self.dvb.sources:      # use the programme guide of Tvheadend
             if src.get("epg") and src["epg"] not in self.epg_playlist_urls:
                 self.epg_playlist_urls.append(src["epg"])
         return self.antenna_state()
 
     def dvb_remove(self, key: str) -> dict:
+        """Removes a network tuner."""
         self.dvb.remove_source(key)
         return self.antenna_state()
 
-    # ------------------------------------------------------------------ Videoportale & Mediatheken
+    # ------------------------------------------------------------------ video portals & broadcaster libraries
 
     def online_portals(self) -> dict:
+        """Portal list, yt-dlp availability and search sources."""
         return {"portals": online.PORTALS, "available": online.available(),
                 "search_sources": online_search.SOURCES}
 
     def online_search(self, query: str, sources: list[str] | None = None) -> dict:
+        """Combined search in the chosen sources."""
         return online_search.search(query, sources)
 
     def online_check(self, url: str) -> dict:
+        """Whether a page shown in the portal browser is playable via yt-dlp."""
         return {"supported": online.supported_site(url)}
 
     def online_resolve(self, url: str) -> dict:
+        """Resolves a portal page into a queue entry."""
         try:
             return online.resolve(url)
         except online.OnlineError as exc:
             raise ApiError(str(exc), 422) from exc
 
     def resolve_stream(self, url: str) -> dict:
-        """Wandelt besondere Sender-Adressen (z. B. srg:urn:…) in abspielbare Adressen um."""
+        """Converts special station addresses (e.g. srg:urn:…) into playable addresses."""
         if url.startswith("srg:"):
             try:
                 return {"url": streams.resolve_srg(url[4:])}
             except PermissionError as exc:
-                raise ApiError(str(exc), 451) from exc
+                raise ApiError(str(exc), 451) from exc   # 451 = unavailable for legal reasons (geo-block)
             except Exception as exc:
                 raise ApiError(f"SRG-Stream nicht verfügbar: {exc}", 502) from exc
         return {"url": url}
 
     def epg_schedule(self, epg_id: str, name: str) -> dict:
+        """Programme schedule of a station."""
         info = self.epg.schedule(epg_id, name)
         if info is None:
             raise ApiError("Für diesen Sender liegen keine Programmdaten vor.", 404)
         return info
 
     def shutdown(self) -> None:
+        """Stops everything running in the background (on exit)."""
         self.dab.stop()
         self.recorder.stop_all()
         self.sessions.stop_all()

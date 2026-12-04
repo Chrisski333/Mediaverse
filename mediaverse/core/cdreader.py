@@ -1,14 +1,14 @@
-"""Direktes Auslesen von Audio-CD-Sektoren (ohne libmpv/libcdio).
+"""Direct reading of audio CD sectors (without libmpv/libcdio).
 
-Viele libmpv-Builds – insbesondere die üblichen Windows-Builds – enthalten keine
-CD-Unterstützung (``cdda://`` und die Option ``cdrom-device`` fehlen). Dieses Modul
-liest die Audiodaten daher selbst:
+Many libmpv builds – in particular the common Windows builds – lack CD support
+(``cdda://`` and the ``cdrom-device`` option are missing). This module therefore
+reads the audio data itself:
 
 * Windows: ``DeviceIoControl(IOCTL_CDROM_RAW_READ)``
 * Linux:   ``ioctl(CDROMREADAUDIO)``
 
-Ein Sektor (Frame) enthält 2352 Byte PCM: 588 Stereo-Samples, 16 Bit, 44,1 kHz,
-Little Endian – also genau den Inhalt einer WAV-Datei ohne Kopf.
+A sector (frame) holds 2352 bytes of PCM: 588 stereo samples, 16 bit, 44.1 kHz,
+little endian – exactly the content of a WAV file without its header.
 """
 
 from __future__ import annotations
@@ -22,25 +22,32 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 SECTOR_BYTES = 2352
-LEAD_IN = 150                 # TOC-Offsets enthalten 150 Sektoren Vorlauf
+LEAD_IN = 150                 # TOC offsets include 150 sectors of lead-in
 WAV_HEADER_BYTES = 44
-_CHUNK_SECTORS = 24           # max. ~56 KB pro Lesebefehl (Windows erlaubt < 64 KB)
+_CHUNK_SECTORS = 24           # max. ~56 KB per read command (Windows allows < 64 KB)
 
+# One lock per drive (see device_lock)
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
 def device_lock(device: str) -> threading.Lock:
-    """Ein Laufwerk kann nur von einem Lesevorgang gleichzeitig genutzt werden."""
+    """Lock for a drive: it can serve only one read operation at a time.
+
+    Simultaneous reads (e.g. playback and ripping) would make the drive seek back
+    and forth constantly and fail with read errors.
+    """
     with _locks_guard:
         return _locks.setdefault(device, threading.Lock())
 
 
 def supported() -> bool:
+    """True on the platforms for which direct sector reading is implemented."""
     return sys.platform == "win32" or sys.platform.startswith("linux")
 
 
 def wav_header(data_bytes: int) -> bytes:
+    """44-byte RIFF/WAVE header for 16-bit stereo PCM at 44.1 kHz with ``data_bytes`` of data."""
     return struct.pack(
         "<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data_bytes, b"WAVE", b"fmt ", 16, 1, 2, 44100,
         44100 * 4, 4, 16, b"data", data_bytes,
@@ -48,7 +55,7 @@ def wav_header(data_bytes: int) -> bytes:
 
 
 class CdAudioReader:
-    """Liest rohe Audio-Sektoren. ``lba`` ohne die 150 Sektoren Vorlauf."""
+    """Reads raw audio sectors. ``lba`` is given *without* the 150 lead-in sectors."""
 
     def __init__(self, device: str) -> None:
         self.device = device
@@ -57,6 +64,7 @@ class CdAudioReader:
         if sys.platform == "win32":
             self._open_windows()
         elif sys.platform.startswith("linux"):
+            # O_NONBLOCK: open even if the drive reports "not ready" for a moment
             self._fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
         else:
             raise OSError("Direktes Lesen von CDs wird auf diesem System nicht unterstützt")
@@ -64,6 +72,7 @@ class CdAudioReader:
     # ------------------------------------------------------------------ Windows
 
     def _open_windows(self) -> None:
+        """Opens the drive "\\\\.\\X:" with GENERIC_READ and shared read/write access."""
         from ctypes import wintypes
 
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
@@ -75,6 +84,7 @@ class CdAudioReader:
         self._handle = handle
 
     def _read_windows(self, lba: int, count: int) -> bytes:
+        """Reads ``count`` sectors via IOCTL_CDROM_RAW_READ (structure RAW_READ_INFO)."""
         from ctypes import wintypes
 
         class RawReadInfo(ctypes.Structure):
@@ -82,6 +92,7 @@ class CdAudioReader:
                         ("TrackMode", ctypes.c_int)]
 
         IOCTL_CDROM_RAW_READ, CDDA = 0x0002403E, 2
+        # DiskOffset is counted in 2048-byte "cooked" sectors, even for raw audio
         info = RawReadInfo(lba * 2048, count, CDDA)
         buf = ctypes.create_string_buffer(count * SECTOR_BYTES)
         returned = wintypes.DWORD()
@@ -100,6 +111,7 @@ class CdAudioReader:
                     ("nframes", ctypes.c_int), ("buf", ctypes.c_void_p)]
 
     def _read_linux(self, lba: int, count: int) -> bytes:
+        """Reads ``count`` sectors via the CDROMREADAUDIO ioctl."""
         import fcntl
 
         CDROMREADAUDIO, CDROM_LBA = 0x530E, 0x01
@@ -108,10 +120,14 @@ class CdAudioReader:
         fcntl.ioctl(self._fd, CDROMREADAUDIO, req)
         return buf.raw
 
-    # ------------------------------------------------------------------ Allgemein
+    # ------------------------------------------------------------------ common
 
     def read(self, lba: int, count: int, retries: int = 3) -> bytes:
-        """Liest ``count`` Sektoren ab ``lba``; bei Fehlern mehrere Versuche, zuletzt Stille."""
+        """Reads ``count`` sectors starting at ``lba``.
+
+        Failed reads are retried; if a chunk keeps failing, its sectors are read one
+        by one so that only the actually defective sectors become silence.
+        """
         out = bytearray()
         pos, end = lba, lba + count
         while pos < end:
@@ -119,12 +135,12 @@ class CdAudioReader:
             for attempt in range(retries):
                 try:
                     data = self._read_windows(pos, n) if self._handle is not None else self._read_linux(pos, n)
-                    if len(data) < n * SECTOR_BYTES:
+                    if len(data) < n * SECTOR_BYTES:   # short read: pad with silence
                         data += b"\0" * (n * SECTOR_BYTES - len(data))
                     break
                 except OSError:
                     if attempt == retries - 1:
-                        if n > 1:  # einzeln nachlesen, damit nur defekte Sektoren stumm bleiben
+                        if n > 1:  # re-read one by one so that only defective sectors stay silent
                             data = b"".join(self.read(pos + k, 1, retries) for k in range(n))
                         else:
                             data = b"\0" * SECTOR_BYTES
@@ -133,6 +149,7 @@ class CdAudioReader:
         return bytes(out)
 
     def close(self) -> None:
+        """Closes the drive handle/file descriptor (may be called more than once)."""
         if self._handle is not None:
             ctypes.windll.kernel32.CloseHandle(self._handle)  # type: ignore[attr-defined]
             self._handle = None
@@ -147,12 +164,16 @@ class CdAudioReader:
         self.close()
 
 
+# Creates a reader for a device (replaceable in tests)
 ReaderFactory = Callable[[str], CdAudioReader]
 
 
 def iter_wav(device: str, lba: int, count: int, start_byte: int = 0, end_byte: int | None = None,
              factory: ReaderFactory | None = None) -> Iterator[bytes]:
-    """Liefert eine WAV-Datei (Kopf + PCM) bzw. den Byte-Bereich [start_byte, end_byte]."""
+    """Yields a track as WAV file (header + PCM), or the byte range [start_byte, end_byte] of it.
+
+    Used to stream CD tracks over HTTP; byte ranges allow seeking in the player.
+    """
     total = WAV_HEADER_BYTES + count * SECTOR_BYTES
     end_byte = total - 1 if end_byte is None else min(end_byte, total - 1)
     pos = start_byte
@@ -164,6 +185,7 @@ def iter_wav(device: str, lba: int, count: int, start_byte: int = 0, end_byte: i
         return
     with device_lock(device), (factory or CdAudioReader)(device) as reader:
         while pos <= end_byte:
+            # Map the byte position in the WAV file to sector and offset within it
             data_pos = pos - WAV_HEADER_BYTES
             sector = data_pos // SECTOR_BYTES
             skip = data_pos % SECTOR_BYTES
@@ -180,7 +202,10 @@ def extract_wav(device: str, lba: int, count: int, target: Path,
                 progress: Callable[[float], None] | None = None,
                 cancel: threading.Event | None = None,
                 factory: ReaderFactory | None = None) -> Path:
-    """Schreibt einen Track als WAV-Datei (für das Rippen)."""
+    """Writes a track as WAV file (for ripping); ``progress`` receives 0…1.
+
+    Raises ``InterruptedError`` when ``cancel`` is set.
+    """
     done = 0
     with open(target, "wb") as fh:
         fh.write(wav_header(count * SECTOR_BYTES))

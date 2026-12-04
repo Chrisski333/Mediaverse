@@ -1,4 +1,4 @@
-"""Programmführer (XMLTV) und Sender-Sammlungen."""
+"""Programme guide (XMLTV) and station collections."""
 
 import gzip
 import time
@@ -19,7 +19,7 @@ def sample_xmltv(now):
     progs = [
         prog("Das.Erste.de", now - 1800, now + 900, "Tagesschau"),
         prog("Das.Erste.de", now + 900, now + 5400, "Tatort"),
-        prog("Das.Erste.de", now - 10 * 86400, now - 9 * 86400, "Alt"),          # außerhalb des Fensters
+        prog("Das.Erste.de", now - 10 * 86400, now - 9 * 86400, "Alt"),          # outside the time window
         prog("ZDF.de", now - 600, now + 600, "heute"),
         prog("BBC.One.uk", now - 60, now + 3600, "EastEnders"),
     ]
@@ -40,15 +40,15 @@ def test_store_matches_ids_and_names_and_caches(tmp_path):
     calls = []
     store = epg.EpgStore(tmp_path, downloader=lambda url: calls.append(url) or sample_xmltv(now))
     store.load("https://epg.example/de.xml.gz")
-    # iptv-org-ID mit Qualitätszusatz ↔ epgshare-ID
+    # iptv-org ID with quality suffix ↔ epgshare ID
     info = store.now_next("DasErste.de@SD", "Das Erste HD", now)
     assert info["now"]["title"] == "Tagesschau" and info["next"]["title"] == "Tatort"
-    # nur über den Namen
+    # by name only
     assert store.now_next("", "ZDF HD", now)["now"]["title"] == "heute"
     assert store.now_next("", "BBC One", now)["now"]["title"] == "EastEnders"
     assert store.now_next("", "Unbekannter Sender", now) is None
     assert [p["title"] for p in store.schedule("Das.Erste.de")["programmes"]] == ["Tagesschau", "Tatort"]
-    # zweiter Start: aus dem Zwischenspeicher, ohne erneuten Download
+    # second start: from the cache, without downloading again
     store2 = epg.EpgStore(tmp_path, downloader=lambda url: (_ for _ in ()).throw(AssertionError("Download")))
     store2.load("https://epg.example/de.xml.gz")
     assert store2.now_next("", "Das Erste", now)["now"]["title"] == "Tagesschau"
@@ -65,7 +65,7 @@ def test_ensure_loads_in_background(tmp_path):
             break
         time.sleep(0.05)
     assert done == [("u1", None)]
-    assert store.ensure(["u1"]) == []          # bereits geladen
+    assert store.ensure(["u1"]) == []          # already loaded
 
 
 def test_m3u_epg_header():

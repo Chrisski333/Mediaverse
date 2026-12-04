@@ -1,4 +1,4 @@
-"""Mitschnitte von Radio- und TV-Streams (lokaler Testserver statt echter Sender)."""
+"""Recordings of radio and TV streams (local test server instead of real stations)."""
 
 import json
 import shutil
@@ -24,7 +24,7 @@ class _Settings(dict):
 
 @pytest.fixture
 def station(tmp_path):
-    """HTTP-Server: /radio.mp3 (gedrosselt wie ein Live-Sender) und /tv/live.m3u8 (HLS)."""
+    """HTTP server: /radio.mp3 (throttled like a live station) and /tv/live.m3u8 (HLS)."""
     mp3 = tmp_path / "radio.mp3"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=500:duration=30",
                     "-ac", "2", "-b:a", "128k", str(mp3)], check=True)
@@ -46,7 +46,7 @@ def station(tmp_path):
                 self.send_header("Content-Type", "audio/mpeg")
                 self.end_headers()
                 try:
-                    for i in range(0, len(data), 4000):   # ~ Echtzeit bei 128 kbit/s
+                    for i in range(0, len(data), 4000):   # ~ real time at 128 kbit/s
                         self.wfile.write(data[i:i + 4000])
                         time.sleep(0.2)
                 except OSError:
@@ -93,7 +93,7 @@ def test_record_radio_with_ffmpeg(tmp_path, station):
     job, done, events = record(tmp_path, f"{station}/radio.mp3", "radio")
     path = Path(done["path"])
     assert done["status"] == "stopped" and done["method"] == "ffmpeg"
-    assert path.suffix == ".mp3" and path.name.startswith("Sender Test 1 ")   # Sonderzeichen bereinigt
+    assert path.suffix == ".mp3" and path.name.startswith("Sender Test 1 ")   # special characters sanitized
     duration, streams = probe(path)
     assert duration > 1.0 and streams == ["audio"]
     assert events[0] == "record.started" and events[-1] == "record.stopped"

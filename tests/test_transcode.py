@@ -1,4 +1,4 @@
-"""Ausweichreihenfolge der Live-Umwandlung (Fehler „Umwandlung konnte nicht gestartet werden“)."""
+"""Fallback order of the live transcoding (error "Umwandlung konnte nicht gestartet werden")."""
 
 import json
 import shutil
@@ -51,7 +51,7 @@ def run(spec, tmp_path):
 
 def test_libmpv_without_h264_encoder_falls_back_to_ffmpeg(media, monkeypatch):
     path, _ = media
-    monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset({"mpeg4", "aac"}))   # wie eine libmpv ohne x264
+    monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset({"mpeg4", "aac"}))   # like a libmpv without x264
     assert run({"url": str(path / "alt.mkv")}, path) == [("audio", "aac"), ("video", "h264")]
 
 
@@ -65,8 +65,8 @@ def test_failing_encoder_tries_the_next_one(media, monkeypatch):
         return real(spec, enc, *a)
 
     monkeypatch.setattr(video, "_run_mpv", spy)
-    # gemeldet, aber nicht nutzbar (ein Encoder, den es nicht gibt; je nach libmpv-Version
-    # bricht mpv ab oder schreibt still nur den Ton – beides muss zum nächsten Encoder führen)
+    # reported but not usable (an encoder that does not exist; depending on the libmpv version
+    # mpv aborts or silently writes only the audio – both must lead to the next encoder)
     monkeypatch.setattr(video, "H264_ENCODERS", [("h264_gibtesnicht", "b=2000k"), ("libx264", "preset=ultrafast")])
     monkeypatch.setattr(video, "mpv_encoders", lambda: frozenset({"h264_gibtesnicht", "libx264"}))
     monkeypatch.setattr(video, "ffmpeg_encoders", lambda: frozenset())
@@ -79,7 +79,7 @@ def test_output_without_video_track_is_rejected():
     gate = video._VideoGate(out.extend)
     box = lambda kind, body=b"": (8 + len(body)).to_bytes(4, "big") + kind + body  # noqa: E731
     head = box(b"ftyp", b"isom") + box(b"moov", box(b"trak", box(b"hdlr", b"\0" * 8 + b"soun")))
-    assert gate(head[:10]) and not out          # zurückgehalten, bis moov vollständig ist
+    assert gate(head[:10]) and not out          # held back until moov is complete
     assert gate(head[10:]) is False and gate.rejected and not out
     out.clear()
     gate = video._VideoGate(out.extend)
@@ -93,11 +93,11 @@ def test_known_h264_stream_is_only_remuxed(media, monkeypatch):
     real = video._run_ffmpeg
     monkeypatch.setattr(video, "_run_ffmpeg", lambda cmd, *a: used.append(cmd) or real(cmd, *a))
     assert run({"url": f"{base}/h264.mp4", "video_codec": "h264"}, path) == [("audio", "aac"), ("video", "h264")]
-    assert used and "copy" in used[0]          # Bild unverändert übernommen
+    assert used and "copy" in used[0]          # picture copied unchanged
 
 
 def test_unknown_codec_and_forced_encoding_use_libmpv(media, monkeypatch):
-    """Ohne bekanntes Videoformat (TV nach hls.js-Fehler) bzw. mit ``encode`` wird umgewandelt."""
+    """Without known video format (TV after an hls.js error) or with ``encode`` the video is transcoded."""
     path, base = media
     used = []
     real = video._run_ffmpeg

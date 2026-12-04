@@ -1,12 +1,12 @@
-"""Übergreifende Suche in Mediatheken und Videoportalen.
+"""Combined search in broadcaster libraries and video portals.
 
-Quellen mit frei zugänglicher Suche:
+Sources with freely accessible search:
 
-* MediathekViewWeb – durchsucht die Mediatheken von ARD (inkl. Landesrundfunkanstalten), ZDF,
-  ORF, SRF, 3sat, ARTE, KiKA, phoenix, DW, funk u. a. und liefert direkte Videoadressen.
-* YouTube (über yt-dlp), Dailymotion, Internet Archive und PeerTube (SepiaSearch).
+* MediathekViewWeb – searches the libraries of ARD (incl. regional broadcasters), ZDF,
+  ORF, SRF, 3sat, ARTE, KiKA, phoenix, DW, funk and others and returns direct video URLs.
+* YouTube (via yt-dlp), Dailymotion, Internet Archive and PeerTube (SepiaSearch).
 
-Jede Quelle liefert Einträge im selben Format; Fehler einer Quelle betreffen die anderen nicht.
+Every source returns entries in the same format; errors of one source do not affect the others.
 """
 
 from __future__ import annotations
@@ -19,13 +19,12 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
-from mediaverse import APP_NAME, __version__
 from mediaverse.core import net
 
-USER_AGENT = f"{APP_NAME}/{__version__}"
-TIMEOUT = 15
-LIMIT = 25
+TIMEOUT = 15   # seconds per request
+LIMIT = 25     # results per source
 
+# Source keys and their German labels for the UI
 SOURCES = {
     "mediathek": "Mediatheken (ARD, ZDF, ORF, SRF, 3sat, ARTE …)",
     "youtube": "YouTube",
@@ -34,22 +33,26 @@ SOURCES = {
     "peertube": "PeerTube",
 }
 
+# Performs a request and returns the body (replaceable in tests)
 Fetch = Callable[[urllib.request.Request], bytes]
 
 
 def _fetch(req: urllib.request.Request) -> bytes:
+    """Default fetch function: request with the shared SSL context."""
     with net.urlopen(req, timeout=TIMEOUT) as resp:
         return resp.read()
 
 
 def _get_json(fetch: Fetch, url: str, data: bytes | None = None, content_type: str = "application/json") -> dict:
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    """GET (or POST if ``data`` is given) request returning parsed JSON."""
+    headers = {"User-Agent": net.USER_AGENT, "Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = content_type
     return json.loads(fetch(urllib.request.Request(url, data=data, headers=headers)).decode("utf-8"))
 
 
 def _date(ts: float | int | None) -> str:
+    """Unix time → German date "31.12.2026" (empty if unknown)."""
     if not ts:
         return ""
     try:
@@ -59,31 +62,41 @@ def _date(ts: float | int | None) -> str:
 
 
 def _iso_date(value: str | None) -> str:
-    if not value or len(value) < 10:
+    """ISO date "2026-12-31…" → "31.12.2026" (empty if the value is not an ISO date)."""
+    if not isinstance(value, str) or len(value) < 10:
         return ""
-    y, m, d = value[:10].split("-") if "-" in value[:10] else ("", "", "")
-    return f"{d}.{m}.{y}" if y else ""
+    parts = value[:10].split("-")
+    # Free-text dates like "ca. 1950-1960" (Internet Archive) used to raise a
+    # ValueError here, which made the whole source fail.
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return ""
+    y, m, d = parts
+    return f"{d}.{m}.{y}"
 
 
 def result(source: str, title: str, url: str, **extra) -> dict:  # noqa: ANN003
+    """A search result in the common format; empty ``extra`` values keep the defaults."""
     entry = {"source": source, "title": title or url, "url": url, "subtitle": "", "duration": None, "date": "",
              "thumbnail": None, "kind": "video", "stream": None, "description": ""}
     entry.update({k: v for k, v in extra.items() if v not in (None, "")})
     return entry
 
 
-# --------------------------------------------------------------------------- Quellen
+# --------------------------------------------------------------------------- sources
 
 def search_mediathek(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> list[dict]:
+    """MediathekViewWeb: newest programmes whose title or topic matches (direct video URLs)."""
     body = {"queries": [{"fields": ["title", "topic"], "query": query}], "sortBy": "timestamp",
             "sortOrder": "desc", "future": False, "offset": 0, "size": limit}
-    api = os.environ.get("MEDIAVERSE_MEDIATHEK_API") or "https://mediathekviewweb.de/api/query"   # Tests
+    # The address can be replaced for tests (e2e tests use a local mock server)
+    api = os.environ.get("MEDIAVERSE_MEDIATHEK_API") or "https://mediathekviewweb.de/api/query"
+    # The API expects the JSON body with the content type text/plain
     data = _get_json(fetch, api, json.dumps(body).encode("utf-8"), "text/plain")
     if data.get("err"):
         raise RuntimeError(str(data["err"]))
     out = []
     for r in (data.get("result") or {}).get("results", []):
-        video = r.get("url_video_hd") or r.get("url_video") or r.get("url_video_low")
+        video = r.get("url_video_hd") or r.get("url_video") or r.get("url_video_low")   # best quality first
         if not video:
             continue
         hls = ".m3u8" in video.split("?", 1)[0]
@@ -98,6 +111,7 @@ def search_mediathek(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> l
 
 
 def search_youtube(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> list[dict]:
+    """YouTube search via yt-dlp ("ytsearchN:"); only the flat result list is fetched."""
     from mediaverse.core import online
 
     if not online.available():
@@ -122,6 +136,7 @@ def search_youtube(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> lis
 
 
 def search_dailymotion(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> list[dict]:
+    """Dailymotion via its public REST API."""
     q = urllib.parse.urlencode({"search": query, "limit": limit, "sort": "relevance",
                                 "fields": "id,title,duration,owner.screenname,thumbnail_360_url,url,"
                                           "created_time,onair"})
@@ -134,6 +149,7 @@ def search_dailymotion(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) ->
 
 
 def search_archive(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> list[dict]:
+    """Internet Archive "advanced search": videos and audio, most downloaded first."""
     q = urllib.parse.urlencode([("q", f"({query}) AND mediatype:(movies OR audio)"), ("fl[]", "identifier"),
                                 ("fl[]", "title"), ("fl[]", "creator"), ("fl[]", "date"), ("fl[]", "mediatype"),
                                 ("rows", str(limit)), ("output", "json"), ("sort[]", "downloads desc")])
@@ -153,6 +169,7 @@ def search_archive(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> lis
 
 
 def search_peertube(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> list[dict]:
+    """PeerTube videos of all instances via the SepiaSearch index."""
     q = urllib.parse.urlencode({"search": query, "count": limit, "sort": "-match", "nsfw": "false"})
     data = _get_json(fetch, f"https://sepiasearch.org/api/v1/search/videos?{q}")
     out = []
@@ -161,7 +178,7 @@ def search_peertube(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> li
         if not url:
             continue
         thumb = v.get("thumbnailUrl")
-        if not thumb and v.get("thumbnailPath"):
+        if not thumb and v.get("thumbnailPath"):   # relative path on the video's instance
             host = (v.get("account") or {}).get("host") or urllib.parse.urlparse(url).netloc
             thumb = f"https://{host}{v['thumbnailPath']}"
         account = v.get("account") or {}
@@ -173,6 +190,7 @@ def search_peertube(query: str, fetch: Fetch = _fetch, limit: int = LIMIT) -> li
     return out
 
 
+# Search function per source key
 SEARCHERS: dict[str, Callable[..., list[dict]]] = {
     "mediathek": search_mediathek,
     "youtube": search_youtube,
@@ -183,7 +201,7 @@ SEARCHERS: dict[str, Callable[..., list[dict]]] = {
 
 
 def search(query: str, sources: list[str] | None = None, fetch: Fetch = _fetch) -> dict:
-    """Durchsucht die gewählten Quellen parallel; liefert Treffer und Fehler je Quelle."""
+    """Searches the chosen sources in parallel; returns results and errors per source."""
     query = query.strip()
     if not query:
         return {"results": {}, "errors": {}}
@@ -194,7 +212,7 @@ def search(query: str, sources: list[str] | None = None, fetch: Fetch = _fetch) 
     def run(src: str) -> None:
         try:
             results[src] = SEARCHERS[src](query, fetch)
-        except Exception as exc:  # eine Quelle darf ausfallen
+        except Exception as exc:  # one source may fail
             results[src] = []
             errors[src] = str(exc) or exc.__class__.__name__
 

@@ -1,4 +1,8 @@
-"""Einstiegspunkt für das mit PyInstaller gebaute Backend."""
+"""Entry point for the backend built with PyInstaller.
+
+PyInstaller needs a script file as entry point; it simply runs the same ``main``
+as ``python -m mediaverse.server``.
+"""
 
 import sys
 

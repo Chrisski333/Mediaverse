@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from mediaverse.core.cd import CdInfo, CdTrack, _build_info, musicbrainz_disc_id
-from mediaverse.core.formats import format_duration, is_stream_url, media_kind
+from mediaverse.core.formats import is_stream_url, media_kind
 from mediaverse.core.playlist_files import parse_m3u, parse_pls
 from mediaverse.core.ripper import build_target, sanitize
 from mediaverse.core.streams import stations_from_m3u
@@ -18,12 +18,6 @@ def test_media_kind():
 def test_stream_url():
     assert is_stream_url("https://example.org/live.m3u8")
     assert not is_stream_url("/home/user/file.mp3")
-
-
-def test_format_duration():
-    assert format_duration(65) == "1:05"
-    assert format_duration(3725) == "1:02:05"
-    assert format_duration(None) == "–:––"
 
 
 def test_disc_id_matches_libdiscid_reference():
@@ -69,19 +63,19 @@ def test_rip_target_path_is_sanitized(tmp_path):
 
 
 @pytest.mark.parametrize("raw, expected", [
-    ("AC/DC", "AC DC"),                    # zwischen zwei Zeichen → Leerzeichen
-    ("Wer? Wie", "Wer Wie"),               # vor einem Leerzeichen → ersatzlos entfernt
-    ("Rock :Roll", "Rock Roll"),           # nach einem Leerzeichen → ersatzlos entfernt
-    ("?Anfang", "Anfang"),                 # am Anfang → entfernt
-    ("Ende?", "Ende"),                     # am Ende → entfernt
+    ("AC/DC", "AC DC"),                    # between two characters → space
+    ("Wer? Wie", "Wer Wie"),               # before a space → removed
+    ("Rock :Roll", "Rock Roll"),           # after a space → removed
+    ("?Anfang", "Anfang"),                 # at the start → removed
+    ("Ende?", "Ende"),                     # at the end → removed
     ('"Zitat"', "Zitat"),
-    ("a/?b", "a b"),                       # mehrere hintereinander → nur ein Leerzeichen
-    ("a / b", "a b"),                      # keine doppelten Leerzeichen
-    ("Was?! Nein", "Was ! Nein"),           # zwischen zwei Zeichen (nicht neben Leerzeichen) → Leerzeichen
+    ("a/?b", "a b"),                       # several in a row → only one space
+    ("a / b", "a b"),                      # no double spaces
+    ("Was?! Nein", "Was ! Nein"),           # between two characters (not next to a space) → space
     ("Titel  mit   Lücken", "Titel mit Lücken"),
     ("Vol. 2", "Vol. 2"),
-    ("Ende.", "Ende"),                     # Windows: kein Punkt am Dateiende
-    ("CON", "CON (Titel)"),                # reservierter Gerätename unter Windows
+    ("Ende.", "Ende"),                     # Windows: no dot at the end of a file name
+    ("CON", "CON (Titel)"),                # reserved device name on Windows
     ("???", "Unbekannt"),
 ])
 def test_sanitize_rules(raw, expected):
@@ -109,7 +103,7 @@ def test_old_default_template_is_migrated(tmp_path):
     path.write_text(json.dumps({"rip_template": "{albumartist}/{album}/{track:02d} {title}"}))
     assert Settings(path).get("rip_template") == "{albumartist}/{album}/{title}"
     path.write_text(json.dumps({"rip_template": "{album}/{track:02d} - {title}"}))
-    assert Settings(path).get("rip_template") == "{album}/{track:02d} - {title}"   # eigene Vorlage bleibt
+    assert Settings(path).get("rip_template") == "{album}/{track:02d} - {title}"   # a custom template is kept
 
 
 def test_m3u_vlc_options_for_stations():

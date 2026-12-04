@@ -1,10 +1,11 @@
-"""Videoportale und Mediatheken (YouTube, Twitch, ARD, ZDF, ORF, SRF, BBC, Rai, SVT …) über yt-dlp.
+"""Video portals and broadcaster libraries (YouTube, Twitch, ARD, ZDF, ORF, SRF, BBC, Rai, SVT …) via yt-dlp.
 
-Die Portale werden in der App als Webseite angezeigt; „In Mediaverse abspielen“ übergibt
-die Adresse der Seite an yt-dlp, das die aktuellen Stream-Adressen ermittelt. Abgespielt
-wird dann im eigenen Player (Warteschlange, Bild-in-Bild, Vollbild …).
+The portals are shown in the app as web pages; "In Mediaverse abspielen" (play in
+Mediaverse) passes the address of the page to yt-dlp, which determines the current
+stream addresses. Playback then happens in the app's own player (queue,
+picture-in-picture, full screen …).
 
-Inhalte mit Kopierschutz (DRM, z. B. große Teile von NPO Start) kann yt-dlp nicht abspielen.
+Content with copy protection (DRM, e.g. large parts of NPO Start) cannot be played by yt-dlp.
 """
 
 from __future__ import annotations
@@ -14,9 +15,9 @@ import re
 import shutil
 from functools import lru_cache
 
-# Portale nach Regionen; „note“ weist auf Einschränkungen hin (Geoblocking, Anmeldung).
+# Portals by region (German labels for the UI); "note" points out restrictions (geo-blocking, login).
 PORTALS = [
-    # International
+    # international
     {"key": "youtube", "label": "YouTube", "url": "https://www.youtube.com/", "kind": "video", "group": "International"},
     {"key": "twitch", "label": "Twitch", "url": "https://www.twitch.tv/", "kind": "video", "group": "International",
      "note": "Livestreams, Videos und Clips"},
@@ -32,7 +33,7 @@ PORTALS = [
     {"key": "soundcloud", "label": "SoundCloud", "url": "https://soundcloud.com/", "kind": "audio",
      "group": "International"},
     {"key": "mixcloud", "label": "Mixcloud", "url": "https://www.mixcloud.com/", "kind": "audio", "group": "International"},
-    # Deutschland
+    # Germany
     {"key": "ardmediathek", "label": "ARD Mediathek", "url": "https://www.ardmediathek.de/", "kind": "video",
      "group": "Deutschland"},
     {"key": "zdf", "label": "ZDF Mediathek", "url": "https://www.zdf.de/", "kind": "video", "group": "Deutschland"},
@@ -41,7 +42,7 @@ PORTALS = [
     {"key": "arte", "label": "ARTE", "url": "https://www.arte.tv/de/", "kind": "video", "group": "Deutschland"},
     {"key": "phoenix", "label": "phoenix", "url": "https://www.phoenix.de/", "kind": "video", "group": "Deutschland"},
     {"key": "kika", "label": "KiKA", "url": "https://www.kika.de/", "kind": "video", "group": "Deutschland"},
-    # Österreich und Schweiz
+    # Austria and Switzerland
     {"key": "orfon", "label": "ORF ON", "url": "https://on.orf.at/", "kind": "video", "group": "Österreich & Schweiz"},
     {"key": "playsrf", "label": "Play SRF", "url": "https://www.srf.ch/play/tv", "kind": "video",
      "group": "Österreich & Schweiz"},
@@ -51,7 +52,7 @@ PORTALS = [
      "group": "Österreich & Schweiz"},
     {"key": "playsuisse", "label": "Play Suisse", "url": "https://www.playsuisse.ch/", "kind": "video",
      "group": "Österreich & Schweiz", "note": "kostenlose Anmeldung"},
-    # Westeuropa
+    # Western Europe
     {"key": "npo", "label": "NPO Start", "url": "https://npo.nl/start", "kind": "video", "group": "Westeuropa",
      "note": "Niederlande; teils DRM"},
     {"key": "vrtmax", "label": "VRT MAX", "url": "https://www.vrt.be/vrtmax/", "kind": "video", "group": "Westeuropa",
@@ -64,7 +65,7 @@ PORTALS = [
      "group": "Westeuropa", "note": "nur im Vereinigten Königreich"},
     {"key": "bbcsounds", "label": "BBC Sounds", "url": "https://www.bbc.co.uk/sounds", "kind": "audio",
      "group": "Westeuropa"},
-    # Südeuropa
+    # Southern Europe
     {"key": "raiplay", "label": "RaiPlay", "url": "https://www.raiplay.it/", "kind": "video", "group": "Südeuropa",
      "note": "Italien; teils nur in Italien"},
     {"key": "rtveplay", "label": "RTVE Play", "url": "https://www.rtve.es/play/", "kind": "video", "group": "Südeuropa",
@@ -73,7 +74,7 @@ PORTALS = [
      "note": "Portugal"},
     {"key": "ertflix", "label": "ERTFLIX", "url": "https://www.ertflix.gr/", "kind": "video", "group": "Südeuropa",
      "note": "Griechenland"},
-    # Nordeuropa
+    # Northern Europe
     {"key": "svtplay", "label": "SVT Play", "url": "https://www.svtplay.se/", "kind": "video", "group": "Nordeuropa",
      "note": "Schweden; teils nur in Schweden"},
     {"key": "nrktv", "label": "NRK TV", "url": "https://tv.nrk.no/", "kind": "video", "group": "Nordeuropa",
@@ -82,12 +83,12 @@ PORTALS = [
      "note": "Dänemark"},
     {"key": "yleareena", "label": "Yle Areena", "url": "https://areena.yle.fi/", "kind": "video", "group": "Nordeuropa",
      "note": "Finnland"},
-    # Mittel- und Osteuropa
+    # Central and Eastern Europe
     {"key": "ctivysilani", "label": "ČT iVysílání", "url": "https://www.ceskatelevize.cz/ivysilani/", "kind": "video",
      "group": "Mittel- & Osteuropa", "note": "Tschechien"},
     {"key": "tvpvod", "label": "TVP VOD", "url": "https://vod.tvp.pl/", "kind": "video", "group": "Mittel- & Osteuropa",
      "note": "Polen"},
-    # Übersee
+    # overseas
     {"key": "pbs", "label": "PBS", "url": "https://www.pbs.org/video/", "kind": "video", "group": "Übersee",
      "note": "USA; teils nur in den USA"},
     {"key": "cbcgem", "label": "CBC Gem", "url": "https://gem.cbc.ca/", "kind": "video", "group": "Übersee",
@@ -98,8 +99,8 @@ PORTALS = [
      "group": "Übersee", "note": "Australien; Anmeldung"},
 ]
 
-# Bevorzugt H.264/AAC (kann Chromium direkt bzw. ffmpeg ohne Neukodierung verarbeiten),
-# maximal 1080p und keine DASH-Segmentlisten.
+# yt-dlp format selection: prefers H.264/AAC (Chromium plays it directly, ffmpeg can remux it
+# without re-encoding), at most 1080p and no DASH segment lists. Each "/" starts a fallback.
 FORMAT = ("bv*[vcodec^=avc1][height<=1080][protocol!*=dash]+ba[acodec^=mp4a][protocol!*=dash]"
           "/bv*[vcodec^=avc1][height<=1080][protocol!*=dash]+ba[protocol!*=dash]"
           "/b[vcodec^=avc1][height<=1080][protocol!*=dash]"
@@ -108,17 +109,22 @@ FORMAT = ("bv*[vcodec^=avc1][height<=1080][protocol!*=dash]+ba[acodec^=mp4a][pro
 
 
 class OnlineError(Exception):
-    pass
+    """Error with a message that can be shown to the user as it is."""
 
 
 def available() -> bool:
+    """True if yt-dlp is installed (checked without importing it, which is slow)."""
     import importlib.util
 
     return importlib.util.find_spec("yt_dlp") is not None
 
 
 def js_runtimes() -> dict:
-    """JavaScript-Laufzeit für YouTube: Electron im Node-Modus (von der App übergeben) bzw. deno/node."""
+    """JavaScript runtimes for yt-dlp (YouTube needs one to decipher its stream URLs).
+
+    Prefers Electron in Node mode (its path is passed by the app in MEDIAVERSE_NODE),
+    then node or deno from the PATH.
+    """
     runtimes: dict = {}
     node = os.environ.get("MEDIAVERSE_NODE")
     if node and os.path.exists(node):
@@ -131,6 +137,7 @@ def js_runtimes() -> dict:
 
 
 def ydl_params(**extra) -> dict:  # noqa: ANN003
+    """Common yt-dlp options (information only, no download); ``extra`` overrides them."""
     params = {
         "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
         "format": FORMAT, "socket_timeout": 20, "js_runtimes": js_runtimes(),
@@ -142,13 +149,14 @@ def ydl_params(**extra) -> dict:  # noqa: ANN003
 
 @lru_cache(maxsize=1)
 def _extractors():
+    """All yt-dlp extractor classes except the generic one (which "supports" every URL)."""
     from yt_dlp.extractor import gen_extractor_classes
 
     return [ie for ie in gen_extractor_classes() if ie.ie_key() != "Generic"]
 
 
 def supported_site(url: str) -> str | None:
-    """Name des passenden yt-dlp-Extraktors, falls die Seite bekanntermaßen abspielbar ist."""
+    """Name of the matching yt-dlp extractor if the page is known to be playable, else ``None``."""
     if not url.startswith(("http://", "https://")) or not available():
         return None
     for ie in _extractors():
@@ -161,12 +169,14 @@ def supported_site(url: str) -> str | None:
 
 
 def _headers(fmt: dict, info: dict) -> dict:
+    """HTTP headers the stream requires (only those relevant for playback)."""
     headers = dict(info.get("http_headers") or {})
     headers.update(fmt.get("http_headers") or {})
     return {k: v for k, v in headers.items() if k.lower() in ("user-agent", "referer", "origin", "cookie")}
 
 
 def _stream_url(fmt: dict) -> str:
+    """Playable address of a format (for HLS the master playlist, so the player can switch quality)."""
     proto = fmt.get("protocol") or ""
     if proto.startswith("m3u8") and fmt.get("manifest_url"):
         return fmt["manifest_url"]
@@ -174,14 +184,18 @@ def _stream_url(fmt: dict) -> str:
 
 
 def build_item(info: dict, page_url: str) -> dict:
-    """Wandelt das Ergebnis von yt-dlp in einen Eintrag für die Warteschlange um."""
+    """Converts the result of yt-dlp into a queue entry.
+
+    ``stream`` holds the actual media addresses; separate video and audio streams
+    (``audio_url``) are combined by the backend (see ``server/video.py``).
+    """
     if info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None:
         raise OnlineError("Bitte eine einzelne Sendung bzw. ein einzelnes Video öffnen (keine Übersicht).")
     formats = info.get("requested_formats") or [info]
     video = next((f for f in formats if (f.get("vcodec") or "none") != "none"), None)
     audio = next((f for f in formats if f is not video and (f.get("acodec") or "none") != "none"), None)
     if video is None and audio is None:
-        video = formats[0]            # Codecs unbekannt (z. B. einfache Webseiten): als Video behandeln
+        video = formats[0]            # codecs unknown (e.g. simple web pages): treat as video
     main = video or audio
     url = _stream_url(main)
     if not url:
@@ -199,7 +213,7 @@ def build_item(info: dict, page_url: str) -> dict:
     }
     title = info.get("title") or info.get("fulltitle") or page_url
     if info.get("extractor_key") in ("Generic", "HTML5MediaEmbed"):
-        title = re.sub(r" \(\d+\)$", "", title)     # „Titel (1)“ bei einfachen Webseiten
+        title = re.sub(r" \(\d+\)$", "", title)     # "Title (1)" on simple web pages
     return {
         "url": page_url,
         "title": title,
@@ -215,6 +229,7 @@ def build_item(info: dict, page_url: str) -> dict:
 
 
 def resolve(url: str) -> dict:
+    """Resolves the address of a web page into a queue entry (raises OnlineError)."""
     if not available():
         raise OnlineError("yt-dlp ist nicht installiert.")
     from yt_dlp import YoutubeDL
@@ -224,6 +239,7 @@ def resolve(url: str) -> dict:
         with YoutubeDL(ydl_params()) as ydl:
             info = ydl.extract_info(url, download=False)
     except DownloadError as exc:
+        # Translate the most common errors into understandable German messages
         msg = str(exc).replace("ERROR: ", "")
         if "DRM" in msg or "drm" in msg:
             msg = "Dieser Inhalt ist kopiergeschützt (DRM) und kann nicht in Mediaverse abgespielt werden."

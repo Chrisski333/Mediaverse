@@ -1,8 +1,8 @@
-"""Startet das Backend: ``python -m mediaverse.server``.
+"""Starts the backend: ``python -m mediaverse.server``.
 
-Gibt nach dem Start eine Zeile ``MEDIAVERSE_READY {"port": …, "token": …}`` aus,
-die Electron ausliest. Mit ``--watch-stdin`` beendet sich der Dienst, sobald die
-Standardeingabe geschlossen wird (also wenn die Electron-App beendet wird).
+After startup it prints a line ``MEDIAVERSE_READY {"port": …, "token": …}``, which
+Electron reads. With ``--watch-stdin`` the service exits as soon as its standard
+input is closed (i.e. when the Electron app exits – even if it crashes).
 """
 
 from __future__ import annotations
@@ -25,11 +25,12 @@ from mediaverse.settings import Settings
 
 
 def log_path():
+    """Path of the log file in the data folder."""
     return data_dir() / "mediaverse.log"
 
 
 def setup_logging() -> None:
-    """Fehlerprotokoll (z. B. für Probleme mit Streams); max. 2 × 1 MB."""
+    """Error log (e.g. for problems with streams); at most 2 × 1 MB."""
     import logging
     from logging.handlers import RotatingFileHandler
 
@@ -42,6 +43,7 @@ def setup_logging() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Entry point; returns the exit code."""
     ap = argparse.ArgumentParser(prog="mediaverse-backend", description=f"{APP_NAME} – Backend")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--watch-stdin", action="store_true", help="Beenden, wenn stdin geschlossen wird")
@@ -49,9 +51,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = ap.parse_args(argv)
 
-    # libmpv benötigt das numerische C-Gebietsschema
+    # libmpv requires the numeric C locale (otherwise it refuses to start)
     locale.setlocale(locale.LC_NUMERIC, "C")
     setup_logging()
+    # Random access token, unless the caller (tests) provides one
     token = os.environ.get("MEDIAVERSE_TOKEN") or secrets.token_urlsafe(24)
     settings = Settings()
     library = Library(data_dir() / "library.db", cover_cache_dir())
@@ -60,10 +63,12 @@ def main(argv: list[str] | None = None) -> int:
     api.base_url, api.token = f"http://127.0.0.1:{server.port}", token
 
     def shutdown(*_args) -> None:  # noqa: ANN002
+        # server.shutdown() waits for serve_forever() and must not run in its thread
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     if args.watch_stdin:
         def watch() -> None:
+            # read() returns "" at EOF, i.e. when the parent process has closed the pipe
             try:
                 while sys.stdin.read(1):
                     pass
@@ -78,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError):
             pass
 
+    # Handshake with Electron (electron/main.js waits for this line)
     print("MEDIAVERSE_READY " + json.dumps({"port": server.port, "token": token}), flush=True)
     if not args.no_scan and settings.get("library_folders"):
         api.scan()
