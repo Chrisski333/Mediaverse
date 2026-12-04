@@ -1,6 +1,9 @@
 # Continuous integration: backend tests on all platforms, end-to-end test of the app,
-# packages for tags (v*) and a GitHub release with the packages and the release notes
-# from docs/release-notes/<tag>.md.
+# packages and a GitHub release with the packages and the release notes from
+# docs/release-notes/<tag>.md. A release is made
+#  * automatically when a push to main raises the version in package.json
+#    (the tag v<version> does not exist yet): CI creates the tag itself, or
+#  * when a tag v* is pushed by hand.
 name: CI
 
 on:
@@ -11,6 +14,26 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Pushes to main: is the version in package.json new (no tag v<version> yet)?
+  version:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(gh api "repos/${{ github.repository }}/contents/package.json?ref=${{ github.sha }}" \
+            --jq .content | base64 -d | jq -r .version)
+          if gh api "repos/${{ github.repository }}/git/ref/tags/v${version}" > /dev/null 2>&1; then
+            echo "v${version} already exists – no release"
+          else
+            echo "New version v${version} – will be released"
+            echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          fi
+
   backend-tests:
     strategy:
       fail-fast: false
@@ -80,8 +103,12 @@ jobs:
           MEDIAVERSE_MPV_OPTS: ao=null
 
   build:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: [backend-tests, e2e]
+    # always(): the version job is skipped on tags and other branches
+    if: >-
+      always() && needs.backend-tests.result == 'success' && needs.e2e.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') ||
+       needs.version.outputs.tag != '')
+    needs: [version, backend-tests, e2e]
     strategy:
       fail-fast: false
       matrix:
@@ -151,11 +178,16 @@ jobs:
             dist/*.deb
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: >-
+      always() && needs.build.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || needs.version.outputs.tag != '')
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # Pushed tag, or the new version tag that is created together with the release
+      TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || needs.version.outputs.tag }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -164,8 +196,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/${{ github.repository }}/contents/docs/release-notes/${GITHUB_REF_NAME}.md?ref=${GITHUB_REF_NAME}" \
-            --jq .content | base64 -d > notes.md || echo "Mediaverse ${GITHUB_REF_NAME}" > notes.md
+          gh api "repos/${{ github.repository }}/contents/docs/release-notes/${TAG}.md?ref=${{ github.sha }}" \
+            --jq .content | base64 -d > notes.md || echo "Mediaverse ${TAG}" > notes.md
       - name: GitHub-Release erstellen bzw. Pakete anhängen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,10 +205,11 @@ jobs:
           mapfile -t files < <(find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \
             -o -name '*.AppImage' -o -name '*.deb' \))
           printf '%s\n' "${files[@]}"
-          if gh release view "$GITHUB_REF_NAME" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+          if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             # The release already exists (e.g. created on the GitHub website) → only attach the packages
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "${{ github.repository }}" --clobber
+            gh release upload "$TAG" "${files[@]}" --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" --repo "${{ github.repository }}" \
-              --title "Mediaverse ${GITHUB_REF_NAME}" --notes-file notes.md --prerelease "${files[@]}"
+            # --target creates the tag on this commit if it does not exist yet
+            gh release create "$TAG" --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+              --title "Mediaverse ${TAG}" --notes-file notes.md --prerelease "${files[@]}"
           fi
