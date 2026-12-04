@@ -135,7 +135,7 @@ tests/               pytest (Backend) und tests/e2e/smoke.js (Electron-App mit P
 
 ## Entwicklung starten
 
-Voraussetzungen: **Node.js 22+**, **Python 3.10+** und **libmpv**. Optional, aber empfohlen:
+Voraussetzungen: **Node.js 22+**, **Python 3.11+** und **libmpv**. Optional, aber empfohlen:
 **ffmpeg** (Video-Vorschaubilder, schnelleres Umpacken von H.264-Videos).
 
 ### Linux

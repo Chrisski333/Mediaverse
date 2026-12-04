@@ -70,12 +70,14 @@ def test_prune_keeps_files_of_unreachable_drives(tmp_path: Path):
 
 def test_remove_folder_matches_exact_prefix_only(tmp_path: Path):
     lib = Library(tmp_path / "db.sqlite")
-    base = str(tmp_path)
+    # Paths as the scanner stores them (native separators, i.e. backslashes on Windows)
+    p1, p2, p3, p4 = (str(tmp_path / d / f) for d, f in
+                      (("a_b", "1.mp3"), ("a%b", "2.mp3"), ("aXb", "3.mp3"), ("a_bc", "4.mp3")))
     # "%" and "_" must not act as wildcards, and "a_b" must not remove "a_bc"
-    _insert(lib, f"{base}/a_b/1.mp3", f"{base}/a%b/2.mp3", f"{base}/aXb/3.mp3", f"{base}/a_bc/4.mp3")
+    _insert(lib, p1, p2, p3, p4)
 
-    lib.remove_folder(f"{base}/a_b")
-    assert _paths(lib) == {f"{base}/a%b/2.mp3", f"{base}/aXb/3.mp3", f"{base}/a_bc/4.mp3"}
+    lib.remove_folder(tmp_path / "a_b")
+    assert _paths(lib) == {p2, p3, p4}
 
-    lib.remove_folder(f"{base}/a%b{os.sep}")
-    assert _paths(lib) == {f"{base}/aXb/3.mp3", f"{base}/a_bc/4.mp3"}
+    lib.remove_folder(f"{tmp_path / 'a%b'}{os.sep}")   # trailing separator is ignored
+    assert _paths(lib) == {p3, p4}
