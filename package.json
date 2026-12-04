@@ -9,6 +9,7 @@
     "url": "https://github.com/Chrisski333/Mediaverse.git"
   },
   "main": "electron/main.js",
+  "desktopName": "mediaverse.desktop",
   "scripts": {
     "start": "electron .",
     "build:backend": "python packaging/build_backend.py",
@@ -67,6 +68,7 @@
         }
       },
       "maintainer": "Mediaverse",
+      "syncDesktopName": true,
       "icon": "assets/icon.png"
     },
     "nsis": {
