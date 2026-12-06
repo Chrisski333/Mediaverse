@@ -201,7 +201,8 @@ class StationsPage {
         ...(s.user_agent ? { 'user-agent': s.user_agent } : {}),
         ...(s.referrer ? { referrer: s.referrer } : {}),
       },
-      display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry() }], 0);
+      display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry(),
+      alternatives: (s.alternatives || []).map((a) => ({ ...a })) }], 0);
     // radio-browser.info counts clicks to rank popular stations
     if (this.kind === 'radio' && s.uuid) api.post('/api/radio/click', { uuid: s.uuid }).catch(() => {});
   }

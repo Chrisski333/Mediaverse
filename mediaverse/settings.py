@@ -37,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
     "tv_country": "de",         # last selected country of the TV page
     "epg_enabled": True,        # load the electronic programme guide (XMLTV)
     "record_folder": str(default_video_dir() / "Mediaverse Mitschnitte"),
+    "download_folder": str(default_video_dir() / "Mediaverse Downloads"),
+    "download_add_to_library": True,
     "epg_sources": [],          # additional XMLTV URLs entered by the user
     "welle_cli_path": "",       # DAB+: path to welle-cli (empty = search automatically)
     "dab_input": "",            # DAB+: input for welle-cli -F (e.g. rtl_tcp,192.168.1.10:1234)

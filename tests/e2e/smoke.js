@@ -163,6 +163,7 @@ async function main() {
     library_folders: [media], theme: process.env.E2E_THEME || 'dark', musicbrainz_lookup: false,
     record_folder: path.join(tmp, 'mitschnitte'),
     welle_cli_path: path.join(ROOT, 'tests', 'fixtures', 'fake_welle_cli.py'),
+    download_folder: path.join(tmp, 'downloads'), download_add_to_library: false,
   }));
 
   // Test server for streams, library search and network tuner (started before the app: its address goes into the environment)
@@ -346,6 +347,10 @@ ${base}/live.m3u8?2
 ${base}/cdn/sender-live
 #EXTINF:-1 group-title="Test",Testradio FM
 ${base}/radio.mp3
+#EXTINF:-1 group-title="Test",Ersatzkanal
+${base}/gibt-es-nicht.m3u8
+#EXTINF:-1 group-title="Test",Ersatzkanal HD
+${base}/live.m3u8
 #EXTINF:-1 group-title="Test",Nachrichtenkanal
 ${base}/nurton.m3u8
 `);
@@ -376,6 +381,17 @@ ${base}/nurton.m3u8
       return v && v.videoWidth > 0 && v.currentTime > 1 && document.querySelector('.pb-title').textContent === 'CDN-Sender';
     }, null, { timeout: 60000 });
     check(true, 'TV-Sender ohne .m3u8-Endung hinter einem CDN, das fremde Programme abweist');
+
+    console.log('Ersatz-Streams');
+    await nav('tv');
+    const ersatz = await win.$$eval('#content > .page:not([hidden]) .vtable .row .c-name', (els) => els.map((e) => e.textContent.trim()).filter((n) => n.startsWith('Ersatzkanal')));
+    check(ersatz.length === 1, 'Doppelter Sender erscheint nur einmal');
+    await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Ersatzkanal") .c-name');
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'Ersatzkanal' && v && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 120000 });
+    check(true, 'Fällt der Stream aus, läuft automatisch der Ersatz-Stream des Senders');
 
     console.log('Radiosender in TV-Listen');
     await nav('tv');
@@ -443,6 +459,11 @@ ${base}/nurton.m3u8
     await win.waitForFunction((u) => document.querySelector('.browser-bar .address').value === u, `${base}/sendung.html`, { timeout: 20000 });
     await win.waitForTimeout(1500);
     await shot('12b-browser');
+    await win.click('.browser-bar [data-a="download"]');
+    await win.click('.menu .mi:has-text("Video herunterladen")');
+    await win.waitForFunction(() => document.querySelector('#toast').textContent.includes('Heruntergeladen:'), null, { timeout: 60000 });
+    const dlFiles = fs.readdirSync(path.join(tmp, 'downloads'));
+    check(dlFiles.some((f) => /^Testsendung( \(1\))?\.mp4$/.test(f)), `Download einer Mediatheksseite: ${dlFiles.join(', ')}`);
     await win.click('.browser-bar [data-a="play"]');
     await win.waitForFunction(() => {
       const v = document.querySelector('.np-video video');

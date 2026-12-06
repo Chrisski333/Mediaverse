@@ -29,6 +29,7 @@ from mediaverse.core.ripper import FORMATS, QUALITY_LABELS, RipCancelled, build_
 from mediaverse.paths import cover_cache_dir, data_dir
 from mediaverse.server.audio import AudioEngine
 from mediaverse.server.events import EventBus
+from mediaverse.server.downloader import Downloader
 from mediaverse.server.recorder import Recorder
 from mediaverse.server.video import TranscodeSessions, probe, thumbnail
 from mediaverse.settings import DEFAULTS, Settings
@@ -92,6 +93,7 @@ class Api:
         self._rip_cancel: threading.Event | None = None   # set while a rip is running
         self.epg = EpgStore(data_dir() / "epg")
         self.recorder = Recorder(self.bus, settings, library)
+        self.downloads = Downloader(self.bus, settings, library)
         self.epg_playlist_urls: list[str] = []   # EPG addresses from loaded M3U lists
         self.dab = antenna.DabReceiver(data_dir() / "dab.json", lambda k, d="": self.settings.get(k) or d)
         self.dvb = antenna.DvbTuner(data_dir())
@@ -512,6 +514,21 @@ class Api:
         except KeyError as exc:
             raise ApiError("Unbekannter Mitschnitt", 404) from exc
 
+    # ------------------------------------------------------------------ downloads (yt-dlp)
+
+    def download_start(self, url: str, mode: str = "video", title: str = "") -> dict:
+        """Starts downloading a video or its sound (page address of a portal or a direct address)."""
+        try:
+            return self.downloads.start(url, mode, title)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise ApiError(str(exc)) from exc
+
+    def download_cancel(self, job_id: str) -> dict:
+        try:
+            return self.downloads.cancel(job_id)
+        except KeyError as exc:
+            raise ApiError("Unbekannter Download", 404) from exc
+
     # ------------------------------------------------------------------ antenna: DAB+ and DVB-T2
 
     def antenna_state(self) -> dict:
@@ -615,6 +632,7 @@ class Api:
         """Stops everything running in the background (on exit)."""
         self.dab.stop()
         self.recorder.stop_all()
+        self.downloads.cancel_all()
         self.sessions.stop_all()
         self.rip_cancel()
         self.audio.shutdown()

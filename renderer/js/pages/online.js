@@ -44,6 +44,7 @@ export class OnlinePage {
       <input type="url" class="address" spellcheck="false" placeholder="Adresse einer Sendung oder eines Videos">
       <button class="btn primary" data-a="play" title="Video bzw. Sendung dieser Seite in Mediaverse abspielen">${icon('play')}In Mediaverse abspielen</button>
       <button class="btn" data-a="queue" title="Zur Warteschlange hinzufügen">${icon('add')}Warteschlange</button>
+      <button class="btn" data-a="download" title="Video bzw. Sendung dieser Seite herunterladen">${icon('rip')}Herunterladen</button>
     </div>`);
     this.hint = h('<p class="hint browser-hint" hidden></p>');
     this.view = null;   // the <webview> is only created when a portal is opened for the first time
@@ -174,6 +175,7 @@ export class OnlinePage {
           <div class="result-text"><div class="result-title">${esc(r.title)}</div><div class="result-meta">${esc(meta.join(' · '))}</div></div>
           <button class="icon-btn" data-a="play" title="Abspielen">${icon('play')}</button>
           <button class="icon-btn" data-a="queue" title="Zur Warteschlange hinzufügen">${icon('add')}</button>
+          <button class="icon-btn" data-a="download" title="Herunterladen">${icon('rip')}</button>
           <button class="icon-btn" data-a="page" title="Seite im Portal öffnen">${icon('more')}</button>
         </div>`;
       }).join('');
@@ -204,6 +206,9 @@ export class OnlinePage {
         { label: 'Abspielen', action: () => this.onResult(r, 'play') },
         { label: 'Zur Warteschlange hinzufügen', action: () => this.onResult(r, 'queue') },
         { label: 'Seite im Portal öffnen', action: () => this.onResult(r, 'page') },
+        'sep',
+        { label: 'Video herunterladen', action: () => this.downloadResult(r, 'video') },
+        { label: 'Nur Ton herunterladen', action: () => this.downloadResult(r, 'audio') },
       ], e.clientX, e.clientY);
     };
   }
@@ -223,6 +228,24 @@ export class OnlinePage {
     if (action === 'play') this.ctx.player.playItems([this.resultItem(r)], 0);
     else if (action === 'queue') { this.ctx.player.enqueue([this.resultItem(r)], false); toast('Zur Warteschlange hinzugefügt.'); }
     else if (action === 'page') this.open(r.url);
+    else if (action === 'download') {
+      const btn = this.results.querySelector(`.result-row[data-i="${this.found.indexOf(r)}"] [data-a="download"]`);
+      const rect = btn?.getBoundingClientRect();
+      this.downloadMenu((mode) => this.downloadResult(r, mode), rect ? rect.left : 200, rect ? rect.bottom : 200);
+    }
+  }
+
+  // Media libraries deliver direct addresses; portals are downloaded via their page address.
+  downloadResult(r, mode) {
+    this.ctx.download(r.stream?.url || r.url, mode, r.title);
+  }
+
+  // Choice between video and sound only.
+  downloadMenu(run, x, y) {
+    showMenu([
+      { label: 'Video herunterladen (MP4)', action: () => run('video') },
+      { label: 'Nur Ton herunterladen (M4A)', action: () => run('audio') },
+    ], x, y);
   }
 
   // Shows the embedded browser with `url`.
@@ -299,6 +322,11 @@ export class OnlinePage {
     if (action === 'queue') {
       this.ctx.player.enqueue([this.item()], false);
       toast('Zur Warteschlange hinzugefügt.');
+    }
+    if (action === 'download') {
+      const item = this.item();
+      const rect = this.toolbar.querySelector('[data-a="download"]').getBoundingClientRect();
+      this.downloadMenu((mode) => this.ctx.download(item.url, mode, item.title), rect.left, rect.bottom);
     }
   }
 }

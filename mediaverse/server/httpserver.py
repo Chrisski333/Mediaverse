@@ -150,6 +150,10 @@ def build_routes(api: Api) -> list[Route]:
         ("POST", r"/api/record/start", lambda q, b: api.record_start(b["url"], b.get("title", ""), b.get("kind", "radio"),
                                                                      b.get("options"))),
         ("POST", r"/api/record/stop", lambda q, b: api.record_stop(b["id"])),
+        ("GET", r"/api/download", lambda q, b: api.downloads.list()),
+        ("POST", r"/api/download/start", lambda q, b: api.download_start(b["url"], b.get("mode", "video"),
+                                                                         b.get("title", ""))),
+        ("POST", r"/api/download/cancel", lambda q, b: api.download_cancel(b["id"])),
         ("GET", r"/api/tv/resolve", lambda q, b: api.resolve_stream(_q(q, "url"))),
         ("GET", r"/api/tv", lambda q, b: api.tv(_q(q, "country"), _q(q, "category"), _q(q, "url"))),
     ]

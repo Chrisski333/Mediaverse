@@ -14,7 +14,7 @@ import re
 import socket
 import time
 import urllib.parse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from mediaverse.core import net
 from mediaverse.core.playlist_files import parse_m3u
@@ -79,6 +79,9 @@ class Station:
     user_agent: str = ""        # special request headers from the station list
     referrer: str = ""
     popularity: int = 0         # for sorting (clicks + votes on radio-browser)
+    # further streams of the same station from other lists ({url, user_agent, referrer});
+    # the player tries them in order when the main stream fails
+    alternatives: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         """All fields as dict (JSON for the UI)."""
@@ -286,18 +289,27 @@ def filter_free_tv(stations: list[Station], groups: tuple[str, ...]) -> list[Sta
 
 
 def merge_stations(*lists: list[Station]) -> list[Station]:
-    """Merges station lists; duplicate stations (same name or stream) appear only once."""
-    seen_names: set[str] = set()
+    """Merges station lists; each station appears once.
+
+    The first stream of a station (in list order) is used; further streams of the same
+    station are kept as ``alternatives`` instead of being dropped, so the player can fall
+    back to them when the first one does not play (offline, geo-blocked …).
+    """
+    by_name: dict[str, Station] = {}
     seen_urls: set[str] = set()
     result = []
     for lst in lists:
         for st in lst:
             key = normalize_name(st.name)
-            if key in seen_names or st.url in seen_urls:
-                continue
-            seen_names.add(key)
-            seen_urls.add(st.url)
-            result.append(st)
+            first = by_name.get(key)
+            if first is None:
+                if st.url in seen_urls:
+                    continue        # same stream under another name: list it only once
+                seen_urls.add(st.url)
+                by_name[key] = st
+                result.append(st)
+            elif st.url != first.url and all(a["url"] != st.url for a in first.alternatives):
+                first.alternatives.append({"url": st.url, "user_agent": st.user_agent, "referrer": st.referrer})
     return result
 
 
@@ -347,9 +359,14 @@ def probe_candidates(code: str, present: list[Station], get=None) -> list[Statio
 
 
 def fetch_tv_country(code: str) -> list[Station]:
-    """iptv-org country list, merged with the curated Free-TV list (if reachable)."""
+    """iptv-org country list, merged with the curated Free-TV list (if reachable).
+
+    iptv-org comes first (as in the first versions): for stations in both lists its stream
+    is played; the Free-TV stream – often only released for the home country – is kept
+    as an alternative.
+    """
     lists, errors = [], []
-    for fetch in (fetch_free_tv, fetch_iptv_org_country):
+    for fetch in (fetch_iptv_org_country, fetch_free_tv):
         try:
             lists.append(fetch(code))
         except Exception as exc:  # one source may fail
@@ -365,7 +382,7 @@ def fetch_tv_country(code: str) -> list[Station]:
 def fetch_tv_category(code: str) -> list[Station]:
     """iptv-org list of a category (news, music …)."""
     text = _get(IPTV_CATEGORY_URL.format(code=code)).decode("utf-8", errors="replace")
-    stations = stations_from_m3u(text, "tv")
+    stations = merge_stations(stations_from_m3u(text, "tv"))
     stations.sort(key=lambda s: s.name.lower())
     return stations
 
@@ -373,7 +390,7 @@ def fetch_tv_category(code: str) -> list[Station]:
 def fetch_m3u_url(url: str, kind: str = "tv") -> tuple[list[Station], list[str]]:
     """Loads an M3U list; returns its stations and the EPG addresses given in it."""
     text = _get(url).decode("utf-8", errors="replace")
-    return stations_from_m3u(text, kind), m3u_epg_urls(text)
+    return merge_stations(stations_from_m3u(text, kind)), m3u_epg_urls(text)
 
 
 # --------------------------------------------------------------------------- comparing names

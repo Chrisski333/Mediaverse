@@ -21,10 +21,12 @@ import { $, debounce, esc, formatDuration, h } from './util.js';
 // Pages that are filtered by the search field in the title bar
 const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
 
-// Sidebar: section headings and page entries (playlists are appended dynamically)
+// Sidebar: section headings and page entries (the playlists are filled in dynamically)
 const NAV = [
   { section: 'Wiedergabe' },
   { page: 'now', label: 'Aktuelle Wiedergabe', icon: 'play' },
+  { section: 'Wiedergabelisten' },
+  { playlists: true },
   { section: 'Mediathek' },
   { page: 'recent', label: 'Zuletzt hinzugefügt', icon: 'clock' },
   { page: 'songs', label: 'Titel', icon: 'music' },
@@ -38,7 +40,6 @@ const NAV = [
   { page: 'radio', label: 'Radio', icon: 'radio' },
   { page: 'tv', label: 'Fernsehen', icon: 'tv' },
   { page: 'online', label: 'Mediatheken & Portale', icon: 'video' },
-  { section: 'Wiedergabelisten' },
 ];
 
 class App {
@@ -87,6 +88,7 @@ class App {
     this.bindDragDrop();
     this.bindScanEvents();
     this.bindRecordings();
+    this.bindDownloads();
     if (!this.state.audio.available) {
       modal({ title: 'libmpv fehlt', body: `<p>${esc(this.state.audio.error || '')}</p>`, buttons: [{ label: 'OK', primary: true }] });
     }
@@ -115,6 +117,7 @@ class App {
       applyTheme: () => this.applyTheme(),
       toggleRecording: () => this.toggleRecording(),
       recordingFor: (url) => this.recordingFor(url),
+      download: (url, mode, title) => this.download(url, mode, title),
     };
   }
 
@@ -134,10 +137,11 @@ class App {
   // Builds the sidebar; clicks and context menus are handled by delegation.
   buildNav() {
     const nav = $('#nav');
-    nav.innerHTML = NAV.map((n) => (n.section
-      ? `<div class="nav-section">${esc(n.section)}</div>`
-      : `<div class="nav-item" data-page="${n.page}" ${n.id ? `id="${n.id}"` : ''}>${icon(n.icon)}<span>${esc(n.label)}</span></div>`)).join('')
-      + '<div id="nav-playlists"></div>';
+    nav.innerHTML = NAV.map((n) => {
+      if (n.playlists) return '<div id="nav-playlists"></div>';
+      if (n.section) return `<div class="nav-section">${esc(n.section)}</div>`;
+      return `<div class="nav-item" data-page="${n.page}" ${n.id ? `id="${n.id}"` : ''}>${icon(n.icon)}<span>${esc(n.label)}</span></div>`;
+    }).join('');
     nav.addEventListener('click', (e) => {
       const it = e.target.closest('.nav-item');
       if (!it) return;
@@ -284,6 +288,53 @@ class App {
     });
     // Recordings that were already running when the UI was (re)loaded
     api.get('/api/record').then((jobs) => jobs.filter((j) => j.status === 'recording').forEach(update)).catch(() => {});
+  }
+
+  // ------------------------------------------------------------ downloads
+  // Running downloads (yt-dlp) with progress and cancel buttons below the recordings.
+  bindDownloads() {
+    this.downloads = new Map();
+    const update = (job) => { this.downloads.set(job.id, job); this.renderDownloads(); };
+    api.on('download.started', update);
+    api.on('download.progress', update);
+    api.on('download.finished', (job) => {
+      this.downloads.delete(job.id);
+      this.renderDownloads();
+      if (job.status === 'done') {
+        toast(`Heruntergeladen: ${job.path.split(/[\\/]/).pop()}`, false,
+          { label: 'Im Ordner anzeigen', run: () => window.native.showItemInFolder(job.path) });
+        this.refreshLibrary();
+      } else if (job.status === 'failed') {
+        toast(`Download fehlgeschlagen: ${job.error || 'unbekannter Fehler'}`, true);
+      }
+    });
+    $('#downloads').addEventListener('click', (e) => {
+      const id = e.target.closest('[data-cancel]')?.dataset.cancel;
+      if (id) api.post('/api/download/cancel', { id }).catch((err) => toast(err.message, true));
+    });
+    api.get('/api/download').then((jobs) => jobs.filter((j) => !['done', 'failed', 'cancelled'].includes(j.status))
+      .forEach(update)).catch(() => {});
+  }
+
+  renderDownloads() {
+    const box = $('#downloads');
+    const jobs = [...this.downloads.values()];
+    box.hidden = !jobs.length;
+    box.innerHTML = jobs.map((j) => {
+      const pct = Math.round((j.progress || 0) * 100);
+      const state = j.status === 'processing' ? 'wird verarbeitet' : j.status === 'starting' ? 'startet' : `${pct} %`;
+      return `<div class="dl-row" title="${esc(j.title)}">${icon('rip')}
+        <div class="dl-text"><span class="dl-name">${esc(j.title)}</span><progress max="100" value="${pct}"></progress></div>
+        <span class="dl-state">${esc(state)}</span><button class="btn" data-cancel="${esc(j.id)}">Abbrechen</button></div>`;
+    }).join('');
+  }
+
+  // Starts a download (page address of a portal or a direct address).
+  async download(url, mode = 'video', title = '') {
+    try {
+      await api.post('/api/download/start', { url, mode, title });
+      toast(mode === 'audio' ? 'Download (nur Ton) gestartet.' : 'Download gestartet.');
+    } catch (err) { toast(err.message, true); }
   }
 
   // Running recording of a station (by its URL) or null.
