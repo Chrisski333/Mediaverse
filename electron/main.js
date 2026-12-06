@@ -77,7 +77,7 @@ function startBackend() {
       MEDIAVERSE_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1',
     };
     if (process.platform === 'darwin') {
-      // Apps started from the Finder do not know the Homebrew paths (ffmpeg, welle-cli …)
+      // Apps started from the Finder do not know the Homebrew paths (ffmpeg …)
       const extra = ['/opt/homebrew/bin', '/usr/local/bin'].filter((d) => !(env.PATH || '').split(':').includes(d));
       env.PATH = [env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin', ...extra].join(':');
     }
@@ -185,7 +185,6 @@ function buildMenu() {
         { label: 'Radio', accelerator: 'CmdOrCtrl+4', click: cmd('page:radio') },
         { label: 'Fernsehen', accelerator: 'CmdOrCtrl+5', click: cmd('page:tv') },
         { label: 'Mediatheken & Portale', accelerator: 'CmdOrCtrl+6', click: cmd('page:online') },
-        { label: 'DAB+ & DVB-T2', accelerator: 'CmdOrCtrl+7', click: cmd('page:antenna') },
         { type: 'separator' },
         { label: 'Vollbild', accelerator: 'F11', click: cmd('fullscreen') },
         { label: 'Suchen', accelerator: 'CmdOrCtrl+F', click: cmd('search') },

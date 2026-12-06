@@ -122,9 +122,9 @@ export class PlayerBar {
   // Stream metadata (e.g. song currently on the radio) replaces the artist line.
   onMediaTitle(text) {
     const item = this.player.current;
-    // DAB+: the accompanying text comes via welle-cli; file names taken from the address are no title
+    // File names taken from the address are no title
     const fileName = decodeURIComponent((item?.url || '').split('?')[0].split('/').pop() || '');
-    if (item?.dab || text === fileName) return;
+    if (text === fileName) return;
     if (item && ['radio', 'stream', 'tv'].includes(item.kind) && text && text !== item.title) {
       this.el.querySelector('.pb-artist').innerHTML = esc(text);
     }

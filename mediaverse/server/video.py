@@ -40,10 +40,23 @@ WEBM_EXTS = {".webm"}
 # and played by Chromium while it is still being produced.
 FRAG_MP4 = "movflags=+frag_keyframe+empty_moov+default_base_moof"
 
+# Opening a physical DVD/Blu-ray can take far longer than a file: the drive has to spin
+# up, and on the first access libdvdcss determines the CSS keys of the disc. Earlier
+# versions allowed 25 s (analysis) and 60 s (start of the conversion), which often
+# ran out with real discs.
+DISC_PREFIXES = ("dvd://", "bd://", "cdda://")
+OPEN_TIMEOUT = 25.0
+DISC_OPEN_TIMEOUT = 120.0
+
+
+def is_disc_url(url: str) -> bool:
+    """True for disc URLs of libmpv (dvd://, bd://, cdda://)."""
+    return url.startswith(DISC_PREFIXES)
+
 
 # --------------------------------------------------------------------------- analysis
 
-def probe(url: str, options: dict | None = None, timeout: float = 25.0) -> dict:
+def probe(url: str, options: dict | None = None, timeout: float | None = None) -> dict:
     """Reads tracks, duration, chapters and disc titles with libmpv.
 
     The file is opened paused with null outputs; the information is read as soon
@@ -53,6 +66,8 @@ def probe(url: str, options: dict | None = None, timeout: float = 25.0) -> dict:
     mpv_mod = load_mpv()
     if mpv_mod is None:
         raise RuntimeError("libmpv nicht verfügbar")
+    if timeout is None:
+        timeout = DISC_OPEN_TIMEOUT if is_disc_url(url) else OPEN_TIMEOUT
     opts = {"vo": "null", "ao": "null", "pause": "yes", "ytdl": "no", "idle": "yes",
             "user_agent": STREAM_USER_AGENT}
     for key, value in (options or {}).items():
@@ -125,7 +140,7 @@ def probe(url: str, options: dict | None = None, timeout: float = 25.0) -> dict:
 
 def direct_playable(url: str, info: dict) -> bool:
     """True if Chromium can play the source without transcoding."""
-    if url.startswith(("dvd://", "bd://", "cdda://")):
+    if is_disc_url(url):
         return False
     ext = Path(url.split("?", 1)[0]).suffix.lower()
     fmt = (info.get("format") or "").lower()
@@ -217,7 +232,7 @@ def _ffmpeg_remux_cmd(spec: dict, encoder: tuple[str, str] | None = None) -> lis
         return None   # burning in subtitles is done by libmpv
     if encoder is None and spec.get("video_codec") != "h264":
         return None   # remux only H.264; otherwise transcode with an encoder
-    if url.startswith(("dvd://", "bd://", "cdda://", "dvb://")):
+    if is_disc_url(url):
         return None
     headers = _spec_headers(spec)
 
@@ -482,7 +497,7 @@ def _run_mpv(spec: dict, encoder: tuple[str, str], write: Callable[[bytes], None
     try:
         player.play(spec["url"])
         # Wait until mpv has opened the source and connects to our socket
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + (DISC_OPEN_TIMEOUT if is_disc_url(spec["url"]) else 60)
         while conn is None:
             try:
                 conn, _ = server.accept()
@@ -533,7 +548,7 @@ def stream_transcode(spec: dict, write: Callable[[bytes], None], sessions: Trans
     """
     sessions.stop_all()   # only one transcoding at a time (e.g. after seeking)
     spec = dict(spec)
-    disc = spec["url"].startswith(("dvd://", "bd://", "cdda://", "dvb://"))
+    disc = is_disc_url(spec["url"])
     errors: list[str] = []
     attempts: list[tuple[str, Callable[[threading.Event], tuple[int, str]]]] = []
     remux = None if spec.get("encode") else _ffmpeg_remux_cmd(spec)

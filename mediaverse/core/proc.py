@@ -1,4 +1,4 @@
-"""Helpers for external processes (ffmpeg, ffprobe, welle-cli, cdparanoia …)."""
+"""Helpers for external processes (ffmpeg, ffprobe, cdparanoia …)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ class StderrTail:
     """Continuously reads the ``stderr`` pipe of a process and keeps the last lines.
 
     A pipe that nobody reads fills up after about 64 KB; the child process then
-    blocks on its next write. Long-running and talkative programs (welle-cli, an
+    blocks on its next write. Long-running and talkative programs (an
     ffmpeg recording that reconnects now and then …) would simply freeze. This
     helper drains the pipe in a background thread and keeps only the most recent
     lines, which are useful for error messages.

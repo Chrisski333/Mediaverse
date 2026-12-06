@@ -2,12 +2,13 @@
 
 ``Api`` bundles all functions the user interface can call; ``httpserver`` maps the
 HTTP routes onto its methods. Long-running work (library scan, ripping, EPG
-download, DAB scan) runs in background threads and reports its progress as events
+download) runs in background threads and reports its progress as events
 on the ``EventBus`` (delivered to the UI via server-sent events).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import threading
@@ -17,7 +18,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from mediaverse import APP_NAME, __version__
-from mediaverse.core import antenna, cdreader, discs, epg, online, online_search, streams
+from mediaverse.core import cdreader, discs, dvdinfo, epg, online, online_search, streams
 from mediaverse.core.epg import EpgStore
 from mediaverse.core.cd import CdInfo, apply_release, download_cover, lookup_musicbrainz, read_toc
 from mediaverse.core.discs import Drive
@@ -62,6 +63,43 @@ def drive_dict(d: Drive) -> dict:
     return {**asdict(d), "type_label": d.type_label}
 
 
+def disc_title_info(drive: Drive) -> dict:
+    """Title table of a DVD: ``titles`` (dicts, or None if unreadable), ``main`` (index of
+    the main title) and ``key`` (stable identifier of the disc, used to resume playback)."""
+    if drive.disc_type != discs.DVD:
+        return {"titles": None, "main": None, "key": ""}
+    titles = dvdinfo.read_titles(drive.mount or drive.device)
+    if not titles:
+        return {"titles": None, "main": None, "key": ""}
+    main = dvdinfo.main_title(titles)
+    # Same disc → same key, also in another drive or as a copied folder
+    signature = drive.label + "|" + ",".join(f"{t.length:.0f}/{t.chapters}" for t in titles)
+    key = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:16]
+    return {"titles": [t.to_dict() for t in titles], "main": main.index if main else None, "key": key}
+
+
+def disc_media_item(drive: Drive, title: int | None = None) -> MediaItem:
+    """Queue entry for a DVD/Blu-ray (``title`` = specific title, else the main title).
+
+    For DVDs whose title table is readable, the main title is chosen here (the longest
+    one) instead of leaving it to libmpv: libmpv would have to open every title of the
+    disc to find it, which takes minutes on copy-protected discs with many dummy
+    titles and was the main cause of timeouts. The title list travels with the item
+    (title menu of the player, resuming playback via ``disc_key``).
+    """
+    info = disc_title_info(drive)
+    if title is None:
+        title = info["main"]
+    url, opts = drive.mpv_url(title)
+    kind = "bluray" if drive.disc_type == discs.BLURAY else "dvd"
+    item = MediaItem(url, title=drive.label or drive.type_label, album=drive.type_label, kind=kind, options=opts)
+    if info["titles"]:
+        item.disc_titles = info["titles"]
+        item.disc_key = info["key"]
+        item.duration = next((t["length"] for t in info["titles"] if t["index"] == title), 0) or None
+    return item
+
+
 def cd_dict(info: CdInfo, device: str) -> dict:
     """Audio CD information for the UI (TOC, metadata, alternative MusicBrainz releases)."""
     return {
@@ -95,8 +133,9 @@ class Api:
         self.recorder = Recorder(self.bus, settings, library)
         self.downloads = Downloader(self.bus, settings, library)
         self.epg_playlist_urls: list[str] = []   # EPG addresses from loaded M3U lists
-        self.dab = antenna.DabReceiver(data_dir() / "dab.json", lambda k, d="": self.settings.get(k) or d)
-        self.dvb = antenna.DvbTuner(data_dir())
+        # Station lists of the DAB+/DVB-T2 support removed in 0.6.0
+        for leftover in ("dab.json", "dvb.json", "channels.conf"):
+            (data_dir() / leftover).unlink(missing_ok=True)
         self.base_url = ""          # set after the HTTP server has started
         self.token = ""             # access token of the HTTP server (for CD audio URLs)
 
@@ -194,9 +233,7 @@ class Api:
             path = Path(p)
             drive = discs.drive_from_folder(str(path)) if (path.is_dir() or path.suffix.lower() == ".iso") else None
             if drive is not None:
-                url, opts = drive.mpv_url()
-                items.append(MediaItem(url, drive.label, kind=drive.disc_type, options=opts,
-                                       album=drive.type_label))
+                items.append(disc_media_item(drive))
                 continue
             if path.is_dir():
                 files = sorted(f for f in path.rglob("*") if f.is_file() and media_kind(f))
@@ -247,13 +284,18 @@ class Api:
             raise ApiError("Der Ordner enthält weder VIDEO_TS (DVD) noch BDMV (Blu-ray).")
         return drive_dict(d)
 
+    @staticmethod
+    def _drive_arg(drive: dict) -> Drive:
+        """Drive from the dict the UI sends back (as produced by ``drive_dict``)."""
+        return Drive(**{k: drive[k] for k in ("device", "name", "mount", "disc_type", "label")})
+
+    def disc_titles(self, drive: dict) -> dict:
+        """Titles of a DVD read from its IFO files (``titles`` is None if unreadable)."""
+        return disc_title_info(self._drive_arg(drive))
+
     def disc_item(self, drive: dict, title: int | None = None) -> dict:
-        """Queue entry for a DVD/Blu-ray (``title`` = specific title, else the main menu)."""
-        d = Drive(**{k: drive[k] for k in ("device", "name", "mount", "disc_type", "label")})
-        url, opts = d.mpv_url(title)
-        kind = "bluray" if d.disc_type == discs.BLURAY else "dvd"
-        return item_dict(MediaItem(url, title=d.label or d.type_label, album=d.type_label, kind=kind,
-                                   options=opts))
+        """Queue entry for a DVD/Blu-ray (``title`` = specific title, else the main title)."""
+        return item_dict(disc_media_item(self._drive_arg(drive), title))
 
     def eject(self, device: str) -> bool:
         """Ejects the disc of a drive."""
@@ -529,65 +571,6 @@ class Api:
         except KeyError as exc:
             raise ApiError("Unbekannter Download", 404) from exc
 
-    # ------------------------------------------------------------------ antenna: DAB+ and DVB-T2
-
-    def antenna_state(self) -> dict:
-        """State of DAB+ receiver and DVB tuners for the antenna page."""
-        tool = self.dab.tool()
-        return {
-            "dab": {"tool": tool, "running": self.dab.running(), "channel": self.dab.channel,
-                    "stations": self.dab.stations, "scan": dict(self.dab.scan_state),
-                    "channels": antenna.DAB_CHANNELS},
-            "dvb": self.dvb.state(),
-        }
-
-    def dab_scan(self, channels: list[str] | None = None) -> dict:
-        """Starts a DAB station scan."""
-        if not self.dab.tool():
-            raise ApiError("welle-cli wurde nicht gefunden. Bitte welle.io installieren "
-                           "(bzw. den Pfad in den Einstellungen angeben).", 404)
-        self.dab.scan(channels)
-        return self.antenna_state()
-
-    def dab_play(self, channel: str, sid: str) -> dict:
-        """Tunes a DAB station and returns its stream address."""
-        try:
-            return {"url": self.dab.play_url(channel, sid)}
-        except RuntimeError as exc:
-            raise ApiError(str(exc), 409) from exc
-
-    def dvb_scan(self, country: str) -> dict:
-        """Starts a DVB-T2 station scan with w_scan2."""
-        try:
-            self.dvb.scan(country or self.settings.get("dvb_country") or "DE")
-        except RuntimeError as exc:
-            raise ApiError(str(exc), 404) from exc
-        return self.antenna_state()
-
-    def dvb_import(self, path: str) -> dict:
-        """Imports a channels.conf."""
-        try:
-            self.dvb.import_conf(path)
-        except (OSError, ValueError) as exc:
-            raise ApiError(f"Kanalliste konnte nicht gelesen werden: {exc}") from exc
-        return self.antenna_state()
-
-    def dvb_network(self, kind: str, address: str) -> dict:
-        """Adds a network tuner (HDHomeRun, Tvheadend)."""
-        try:
-            self.dvb.add_network(kind, address)
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise ApiError(f"Tuner nicht erreichbar: {exc}", 502) from exc
-        for src in self.dvb.sources:      # use the programme guide of Tvheadend
-            if src.get("epg") and src["epg"] not in self.epg_playlist_urls:
-                self.epg_playlist_urls.append(src["epg"])
-        return self.antenna_state()
-
-    def dvb_remove(self, key: str) -> dict:
-        """Removes a network tuner."""
-        self.dvb.remove_source(key)
-        return self.antenna_state()
-
     # ------------------------------------------------------------------ video portals & broadcaster libraries
 
     def online_portals(self) -> dict:
@@ -630,7 +613,6 @@ class Api:
 
     def shutdown(self) -> None:
         """Stops everything running in the background (on exit)."""
-        self.dab.stop()
         self.recorder.stop_all()
         self.downloads.cancel_all()
         self.sessions.stop_all()

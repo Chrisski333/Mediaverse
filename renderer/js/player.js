@@ -7,7 +7,29 @@
 // position, duration, volume, mute, info, title, buffering, video-status, error, pip,
 // shuffle, repeat and speed.
 import * as api from './api.js';
-import { shuffled, VIDEO_KINDS } from './util.js';
+import { langCode, shuffled, VIDEO_KINDS } from './util.js';
+
+// Resume positions of DVDs (localStorage): disc key → { url, position, duration, saved }
+const RESUME_KEY = 'mediaverse.dvdResume';
+
+function loadResume() {
+  try { return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}'); } catch (_) { return {}; }
+}
+
+// Saved position of a DVD (null if none worth resuming).
+export function resumePoint(discKey) {
+  const r = discKey ? loadResume()[discKey] : null;
+  return r && r.position > 30 ? r : null;
+}
+
+function saveResume(discKey, entry) {
+  const all = loadResume();
+  if (entry) all[discKey] = entry; else delete all[discKey];
+  // Keep the 50 most recent discs
+  const keys = Object.keys(all).sort((a, b) => all[b].saved - all[a].saved);
+  for (const k of keys.slice(50)) delete all[k];
+  try { localStorage.setItem(RESUME_KEY, JSON.stringify(all)); } catch (_) { /* storage full/disabled */ }
+}
 
 // Request headers reported by yt-dlp, converted to mpv options
 function headerOptions(stream) {
@@ -118,7 +140,10 @@ class VideoEngine {
     this.remuxed = false;
     this.lastError = '';
     this.failed = false;
-    this.status('Wird geöffnet …');
+    // Physical discs take long to open (spin-up, CSS keys on the first access)
+    const disc = ['dvd', 'bluray'].includes(item.kind);
+    this.status(!disc ? 'Wird geöffnet …' : `${item.kind === 'dvd' ? 'DVD' : 'Blu-ray'} wird gelesen … `
+      + '(beim ersten Abspielen einer Disc kann das bis zu einer Minute dauern)');
     this.url = item.stream?.url || item.url;
     // Extra data from yt-dlp for the backend conversion
     this.extra = item.stream ? {
@@ -154,20 +179,46 @@ class VideoEngine {
     } catch (err) {
       if (id !== this.loadId) return;
       if (remote) { this.fallback(err.message); return; }   // e.g. the CDN refuses → try other ways
+      if (disc) {
+        // The analysis of a disc failed (e.g. it took too long): the conversion opens the
+        // disc again and usually succeeds; only tracks and chapters are then unknown.
+        this.info = null;
+        this.tried.add('transcode');
+        await this.transcode(start);
+        return;
+      }
       throw err;
     }
     if (id !== this.loadId) return;
     // A "TV" station without picture is played as radio
     if (!this.info.has_video && this.player.current?.kind === 'tv') { this.player.switchToAudio(); return; }
+    this.pickTracks(this.info);
     this.player.onInfo(this.info);
     if (this.info.duration) this.player.onDuration(this.info.duration);
-    if (this.info.direct) {
+    // Direct playback cannot show subtitles: convert if a subtitle track is wanted
+    if (this.info.direct && this.sid == null) {
       this.tried.add('direct');
       this.playDirect(remote ? this.url : api.mediaUrl(this.url), start);
     } else {
       this.tried.add('transcode');
       await this.transcode(start);
     }
+  }
+
+  // Selects audio and subtitle track by the preferred languages of the settings
+  // (e.g. German audio on a DVD whose first track is English).
+  pickTracks(info) {
+    const prefs = this.player.settings();
+    const tracks = info?.tracks || [];
+    const want = (type, pref) => {
+      const code = langCode(pref);
+      return code ? tracks.find((t) => t.type === type && langCode(t.lang) === code) : null;
+    };
+    const audio = tracks.filter((t) => t.type === 'audio');
+    const a = audio.length > 1 ? want('audio', prefs.audio_language) : null;
+    if (a) this.aid = a.id;
+    const s = want('sub', prefs.subtitle_language);
+    if (s) this.sid = s.id;
   }
 
   // Try the next playback way: hls.js → direct → conversion in the backend.
@@ -319,8 +370,10 @@ class VideoEngine {
 
 // Queue and transport; delegates the actual playback to the matching engine.
 export class Player extends EventTarget {
-  constructor(settings) {
+  // `getSettings` returns the current settings (they are replaced when the user saves them).
+  constructor(settings, getSettings = () => settings) {
     super();
+    this.settings = getSettings;
     this.queue = [];          // items (copies, so that resolving does not change the source)
     this.index = -1;          // index of the current item in queue
     this.order = [];          // playing order (queue indices; shuffled if shuffle is on)
@@ -341,6 +394,31 @@ export class Player extends EventTarget {
     this.video.el.addEventListener('enterpictureinpicture', () => this.emit('pip', true));
     this.video.el.addEventListener('leavepictureinpicture', () => this.emit('pip', false));
     this.setupMediaSession();
+    this.setupResume();
+  }
+
+  // Remembers the position of DVDs every few seconds, so that playback can continue
+  // there next time (see resumePoint() and the disc page).
+  setupResume() {
+    let last = 0;
+    const save = (force = false) => {
+      const item = this.current;
+      if (!item?.disc_key || item.kind !== 'dvd' || (this.state === 'stopped' && !force)) return;
+      // The first half minute is not worth resuming (and stop() resets the position to 0)
+      if (this.position < 30) return;
+      const dur = this.duration || item.duration || 0;
+      // Near the end (last minute, at most the last 5 % for short titles): start over next time
+      const nearEnd = dur && this.position > dur - Math.min(60, dur * 0.05);
+      saveResume(item.disc_key, nearEnd ? null : { url: item.url, position: this.position, duration: dur,
+        saved: Date.now() });
+    };
+    this.addEventListener('position', () => {
+      if (Date.now() - last > 5000) { last = Date.now(); save(); }
+    });
+    // Stopping or skipping to another item keeps the last position
+    this.addEventListener('state', (e) => { if (e.detail === 'paused') save(); });
+    this.saveResumePoint = () => save(true);
+    window.addEventListener('beforeunload', () => save(true));
   }
 
   // Control via media keys, the system UI and the picture-in-picture window
@@ -512,6 +590,9 @@ export class Player extends EventTarget {
         return;
       }
     }
+    // Resume a DVD where it was left (position chosen on the disc page)
+    if (!start && item.resume_at) start = item.resume_at;
+    delete item.resume_at;
     const engine = VIDEO_KINDS.has(item.kind) ? this.video : this.audio;
     if (engine !== this.video && this.pipActive) document.exitPictureInPicture().catch(() => {});
     if (this.engine && this.engine !== engine) this.engine.stop();
@@ -588,6 +669,7 @@ export class Player extends EventTarget {
   pause() { if (this.engine && !this.paused) this.engine.setPaused(true); }
 
   stop() {
+    this.saveResumePoint?.();
     this.engine?.stop();
     this.position = 0;
     this.emit('position', 0);
@@ -651,11 +733,38 @@ export class Player extends EventTarget {
     if (ch && ch.time != null) this.seek(ch.time);
   }
 
+  // Index of the chapter at the current position (-1 without chapters).
+  currentChapter() {
+    const chapters = this.info?.chapters || [];
+    let idx = -1;
+    chapters.forEach((c, i) => { if (c.time != null && c.time <= this.position + 0.5) idx = i; });
+    return idx;
+  }
+
+  // Next/previous chapter (keys Page Down/Page Up). "Previous" within the first
+  // seconds of a chapter goes to the chapter before, otherwise to its beginning.
+  nextChapter() {
+    const chapters = this.info?.chapters || [];
+    const i = this.currentChapter();
+    if (i + 1 < chapters.length) this.selectChapter(i + 1);
+  }
+
+  previousChapter() {
+    const chapters = this.info?.chapters || [];
+    const i = this.currentChapter();
+    if (i < 0) return;
+    const into = this.position - (chapters[i].time || 0);
+    this.selectChapter(into > 3 || i === 0 ? i : i - 1);
+  }
+
   // Plays another title of the inserted DVD/Blu-ray.
   selectDiscTitle(n) {
     const item = this.current;
     if (!item || !['dvd', 'bluray'].includes(item.kind)) return;
     item.url = `${item.kind === 'dvd' ? 'dvd' : 'bd'}://${n}`;
+    // Length from the title table of the DVD (shown before the analysis has finished)
+    const t = (item.disc_titles || []).find((x) => x.index === n);
+    if (t) item.duration = t.length || null;
     this.loadCurrent();
   }
 }

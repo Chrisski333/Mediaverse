@@ -15,13 +15,17 @@ OLD_RIP_TEMPLATES = {"{albumartist}/{album}/{track:02d} {title}"}
 
 # Keys written by earlier versions (e.g. the former Qt user interface) that no
 # longer have any function. They are removed from ``settings.json`` on load.
-OBSOLETE_KEYS = ("hwdec", "dvd_device", "custom_playlists_m3u", "window_geometry")
+OBSOLETE_KEYS = ("hwdec", "dvd_device", "custom_playlists_m3u", "window_geometry",
+                 # DAB+ and DVB-T2 support was removed in 0.6.0
+                 "welle_cli_path", "dab_input", "dvb_country")
 
 # Every known setting with its default value. The user interface receives exactly
 # these keys (see ``Api.state``), so a new setting only needs to be added here.
 DEFAULTS: dict[str, Any] = {
     "library_folders": [],      # folders scanned for music and videos
     "theme": "system",          # system | dark | light
+    "audio_language": "de",     # preferred audio track of videos/DVDs (language code, "" = as on the disc)
+    "subtitle_language": "",    # preferred subtitles (language code, "" = none)
     "volume": 80,               # 0–130 (libmpv allows amplification above 100)
     "shuffle": False,
     "repeat": "off",            # off | all | one
@@ -40,9 +44,6 @@ DEFAULTS: dict[str, Any] = {
     "download_folder": str(default_video_dir() / "Mediaverse Downloads"),
     "download_add_to_library": True,
     "epg_sources": [],          # additional XMLTV URLs entered by the user
-    "welle_cli_path": "",       # DAB+: path to welle-cli (empty = search automatically)
-    "dab_input": "",            # DAB+: input for welle-cli -F (e.g. rtl_tcp,192.168.1.10:1234)
-    "dvb_country": "DE",        # DVB-T2: country for the channel scan
 }
 
 

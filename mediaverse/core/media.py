@@ -20,6 +20,8 @@ class MediaItem:
     kind: str = "audio"           # audio | video | stream | tv | dvd | bluray | cd
     media_id: int | None = None   # ID in the media library, if the item comes from there
     options: dict[str, Any] = field(default_factory=dict)  # additional mpv options (devices, start/end …)
+    disc_titles: list[dict] | None = None   # DVD: title table from the IFO files (see core.dvdinfo)
+    disc_key: str = ""                      # DVD: stable identifier of the disc (resume position)
 
     @property
     def display_title(self) -> str:

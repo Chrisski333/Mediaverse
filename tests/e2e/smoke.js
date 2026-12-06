@@ -63,14 +63,20 @@ function makeMedia(dir) {
   ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=30',
     '-c:v', 'mpeg2video', '-b:v', '3M', '-g', '25', '-c:a', 'mp2', '-shortest',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', path.join(hls, 'mpeg2.m3u8')]);
-  // Video DVD (VIDEO_TS) with 3 chapters, if dvdauthor is installed
+  // Video DVD (VIDEO_TS), if dvdauthor is installed: main film (100 s, 3 chapters, English
+  // and German audio – English first, to test the preferred language) and a short extra
   try {
     const dvd = path.join(dir, '..', 'dvd');
     fs.mkdirSync(dvd);
-    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=30:r=25', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=30',
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=720x576:d=100:r=25', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=100',
+      '-f', 'lavfi', '-i', 'sine=frequency=550:duration=100', '-map', '0', '-map', '1', '-map', '2',
       '-target', 'pal-dvd', '-aspect', '16:9', path.join(dvd, 'film.mpg')]);
+    ffmpeg(['-f', 'lavfi', '-i', 'smptebars=s=720x576:d=8:r=25', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8',
+      '-target', 'pal-dvd', '-aspect', '16:9', path.join(dvd, 'extra.mpg')]);
     fs.writeFileSync(path.join(dvd, 'dvd.xml'), `<dvdauthor dest="${path.join(dvd, 'DVD')}"><vmgm/><titleset><titles>
-      <video format="pal" aspect="16:9"/><pgc><vob file="${path.join(dvd, 'film.mpg')}" chapters="0,0:10,0:20"/></pgc>
+      <video format="pal" aspect="16:9"/><audio lang="en"/><audio lang="de"/>
+      <pgc><vob file="${path.join(dvd, 'film.mpg')}" chapters="0,0:30,1:00"/></pgc>
+      <pgc><vob file="${path.join(dvd, 'extra.mpg')}"/></pgc>
       </titles></titleset></dvdauthor>`);
     execFileSync('dvdauthor', ['-x', path.join(dvd, 'dvd.xml')], { stdio: 'ignore', env: { ...process.env, VIDEO_FORMAT: 'PAL' } });
   } catch (_) { /* dvdauthor missing → the DVD test is skipped */ }
@@ -114,13 +120,6 @@ function serve(dir) {
       });
       return;
     }
-    if (name === 'lineup.json') {
-      // Imitation of an HDHomeRun network tuner
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify([{ GuideNumber: '1', GuideName: 'Antennen-TV HD', URL: `${host}/live.m3u8` },
-        { GuideNumber: '2', GuideName: 'Bezahlsender', URL: `${host}/live.m3u8`, DRM: 1 }]));
-      return;
-    }
     // Like strict broadcaster CDNs: address without .m3u8 extension, only browser requests (Sec-Fetch-*) allowed
     if (name === 'sender-live' || req.url.includes('/cdn/')) {
       if (!req.headers['sec-fetch-mode']) { res.writeHead(403); res.end(); return; }
@@ -162,11 +161,10 @@ async function main() {
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
     library_folders: [media], theme: process.env.E2E_THEME || 'dark', musicbrainz_lookup: false,
     record_folder: path.join(tmp, 'mitschnitte'),
-    welle_cli_path: path.join(ROOT, 'tests', 'fixtures', 'fake_welle_cli.py'),
     download_folder: path.join(tmp, 'downloads'), download_add_to_library: false,
   }));
 
-  // Test server for streams, library search and network tuner (started before the app: its address goes into the environment)
+  // Test server for streams and the library search (started before the app: its address goes into the environment)
   const server = await serve(path.join(media, '..', 'streams'));
   const base = `http://127.0.0.1:${server.address().port}`;
   const cdDir = makeCd(path.join(tmp, 'cd'));
@@ -178,8 +176,7 @@ async function main() {
     args: process.env.E2E_EXECUTABLE ? ['--no-sandbox'] : [ROOT, '--no-sandbox'],
     cwd: ROOT,
     env: { ...process.env, MEDIAVERSE_HOME: home, MEDIAVERSE_TEST_DRIVE: cdDir, MEDIAVERSE_MPV_OPTS: process.env.MEDIAVERSE_MPV_OPTS || 'ao=null',
-      MEDIAVERSE_MEDIATHEK_API: `${base}/mvw`, MEDIAVERSE_DAB_WAIT: '0.6',
-      FAKE_WELLE_MP3: path.join(media, '..', 'streams', 'radio.mp3') },
+      MEDIAVERSE_MEDIATHEK_API: `${base}/mvw` },
   });
   if (process.env.E2E_DEBUG) {
     app.process().stderr.on('data', (d) => process.stderr.write(`[main] ${d}`));
@@ -500,47 +497,29 @@ ${base}/nurton.m3u8
     check(true, 'Suchtreffer läuft direkt im Player');
     await win.click('#playerbar [data-a="stop"]');
 
-    console.log('DAB+ und DVB-T2');
-    await nav('antenna');
-    await win.waitForSelector('.antenna-setup');
-    check((await win.textContent('.antenna-setup')).includes('welle-cli gefunden'), 'welle-cli wird erkannt');
-    await win.click('[data-a="dab-scan"]');
-    await win.waitForSelector('.station-row:has-text("Deutschlandfunk")', { timeout: 120000 });
-    const dabNames = await win.$$eval('.station-row .result-title', (els) => els.map((e) => e.textContent));
-    check(dabNames.join('|') === 'ANTENNE BAYERN|Deutschlandfunk|Dlf Kultur', `DAB+-Suchlauf findet ${dabNames.join(', ')}`);
-    await shot('15a-dab');
-    await win.dblclick('.station-row:has-text("Dlf Kultur") .result-title');
-    await win.waitForFunction(() => {
-      const [m, sec] = document.querySelector('.pb-time.left').textContent.split(':').map(Number);
-      return document.querySelector('.pb-title').textContent === 'Dlf Kultur' && m * 60 + sec >= 2;
-    }, null, { timeout: 30000 });
-    check((await win.textContent('.pb-artist')).includes('Konzert am Abend'), 'DAB+-Sender läuft (mit Begleittext)');
-    await win.click('#playerbar [data-a="stop"]');
-    await win.click('.tab[data-t="dvb"]');
-    await win.selectOption('.net-kind', 'hdhomerun');
-    await win.fill('.net-address', base.replace('http://', ''));
-    await win.click('[data-a="dvb-network"]');
-    await win.waitForSelector('.station-row:has-text("Antennen-TV HD")', { timeout: 20000 });
-    check(!(await win.$('.station-row:has-text("Bezahlsender")')), 'HDHomeRun-Senderliste (verschlüsselte Sender ausgeblendet)');
-    await shot('15b-dvb');
-    await win.dblclick('.station-row:has-text("Antennen-TV HD") .result-title');
-    await win.waitForFunction(() => {
-      const v = document.querySelector('.np-video video');
-      return document.querySelector('.pb-title').textContent === 'Antennen-TV HD' && v.videoWidth > 0 && v.currentTime > 1;
-    }, null, { timeout: 60000 });
-    check(true, 'DVB-T2-Sender über Netzwerk-Tuner läuft');
-    await win.click('#playerbar [data-a="stop"]');
     server.close();
 
     const dvdDir = path.join(media, '..', 'dvd', 'DVD');
-    if (fs.existsSync(path.join(dvdDir, 'VIDEO_TS'))) {
+    const hasDvd = fs.existsSync(path.join(dvdDir, 'VIDEO_TS'));
+    if (hasDvd) {
       console.log('DVD (VIDEO_TS-Ordner)');
       await openUrl(dvdDir);
       await win.waitForFunction(() => {
         const v = document.querySelector('.np-video video');
         return v && v.videoWidth > 0 && v.currentTime > 1;
       }, null, { timeout: 60000 });
-      check(true, 'DVD wird abgespielt');
+      check(Number(await win.$eval('#seek', (e) => e.max)) === 100, 'DVD wird abgespielt (Hauptfilm mit 100 s gewählt)');
+      // Preferred audio language (German) is chosen although English is the first track
+      await win.click('.np-toolbar [data-m="audio"]');
+      const audioMenu = await win.$$eval('.menu .mi', (els) => els.map((e) => `${e.textContent}${e.classList.contains('checked') ? ' ✓' : ''}`));
+      await win.keyboard.press('Escape');
+      check(audioMenu.length === 2 && audioMenu.some((t) => /^Deutsch.*✓$/.test(t)) && audioMenu.some((t) => /^Englisch/.test(t)),
+        `Tonspuren mit Sprachnamen, Deutsch bevorzugt (${audioMenu.join(' | ')})`);
+      await win.click('.np-toolbar [data-m="titles"]');
+      const titleMenu = await win.$$eval('.menu .mi', (els) => els.map((e) => e.textContent));
+      await win.keyboard.press('Escape');
+      check(titleMenu.length === 2 && /Hauptfilm/.test(titleMenu[0]) && /1:40/.test(titleMenu[0]),
+        `Titelauswahl aus der DVD (${titleMenu.join(' | ')})`);
       await enterPip('DVD');
       await win.waitForSelector('.np-toolbar [data-m="chapters"]:not([hidden])');
       await win.click('.np-toolbar [data-m="chapters"]');
@@ -548,12 +527,19 @@ ${base}/nurton.m3u8
       await win.waitForFunction(() => {
         const t = Number(document.querySelector('#seek').value);
         const v = document.querySelector('.np-video video');
-        return t >= 11.5 && t < 18 && v.currentTime > 1 && !v.paused;   // continues from chapter 2
+        return t >= 31.5 && t < 40 && v.currentTime > 1 && !v.paused;   // continues from chapter 2
       }, null, { timeout: 30000 });
       check(true, 'Kapitelsprung auf der DVD');
       check(await pipOn(), 'Bild-in-Bild bleibt beim Kapitelsprung offen');
       await leavePip();
+      await win.keyboard.press('PageDown');
+      await win.waitForFunction(() => {
+        const t = Number(document.querySelector('#seek').value);
+        return t >= 61 && t < 70 && document.querySelector('.np-toolbar [data-m="chapters"] span').textContent === 'Kapitel 3/3';
+      }, null, { timeout: 30000 });
+      check(true, 'Nächstes Kapitel mit Bild ↓ (Anzeige „Kapitel 3/3“)');
       await shot('08b-dvd');
+      await win.waitForTimeout(6000);    // the position is saved every 5 s
       await win.click('#playerbar [data-a="stop"]');
     } else {
       console.log('DVD-Test übersprungen (dvdauthor nicht installiert)');
@@ -590,6 +576,32 @@ ${base}/nurton.m3u8
     const ripped = fs.readdirSync(ripDir, { recursive: true }).filter((f) => String(f).endsWith('.mp3'));
     check(ripped.length >= 2, `CD gerippt (${ripped.length} Dateien)`);
     await shot('09b-cd-gerippt');
+
+    if (hasDvd) {
+      console.log('DVD auf der Disc-Seite');
+      // Answer the folder dialog of "Ordner öffnen …" with the DVD folder
+      await app.evaluate(({ dialog }, dir) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
+      }, dvdDir);
+      await win.click('#playerbar [data-a="stop"]');
+      await win.click('#content > .page:not([hidden]) [data-a="open-disc"]');
+      await win.click('.menu .mi:has-text("DVD- oder Blu-ray-Ordner")');
+      await win.waitForSelector('.title-list .title-row', { timeout: 15000 });
+      const rows = await win.$$eval('.title-list .title-row', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+      check(rows.length === 1 && /Hauptfilm/.test(rows[0]) && /3 Kapitel/.test(rows[0]) && /Englisch, Deutsch/.test(rows[0]),
+        `Titelliste der DVD (${rows.join(' | ')}; kurzer Titel ausgeblendet)`);
+      const resume = await win.textContent('.disc-actions [data-a="resume"]');
+      check(/Fortsetzen bei 1:0\d/.test(resume), `Fortsetzen angeboten (${resume.trim()})`);
+      await shot('09c-dvd-titel');
+      await win.click('.disc-actions [data-a="resume"]');
+      await win.waitForFunction(() => {
+        const t = Number(document.querySelector('#seek').value);
+        const v = document.querySelector('.np-video video');
+        return t >= 62 && v.currentTime > 1 && !v.paused;
+      }, null, { timeout: 60000 });
+      check(true, 'DVD wird an der gespeicherten Stelle fortgesetzt');
+      await win.click('#playerbar [data-a="stop"]');
+    }
 
     console.log('Weitere Seiten');
     await nav('radio');

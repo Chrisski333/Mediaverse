@@ -9,5 +9,4 @@ The modules in this package do not depend on the HTTP server; they are used by
 * ``ripper``         – CD ripping to WAV, MP3, M4A, OGA and FLAC
 * ``streams`` / ``epg`` – internet radio, TV station lists and programme guide
 * ``online`` / ``online_search`` – video portals and media libraries via yt-dlp
-* ``antenna``        – DAB+ (welle-cli) and DVB-T2 (USB tuner, HDHomeRun, Tvheadend)
 """

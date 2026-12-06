@@ -6,7 +6,10 @@
 import * as api from './api.js';
 import { modal } from './components.js';
 import { icon } from './icons.js';
-import { esc, h } from './util.js';
+import { esc, h, languageName } from './util.js';
+
+// Languages offered for the preferred audio/subtitle track
+const LANGS = ['de', 'en', 'fr', 'es', 'it', 'nl', 'pl', 'pt', 'tr', 'ru', 'sv', 'da', 'ja'];
 
 // Opens the dialog; `ctx` is the page context of app.js (state, applyTheme, refreshLibrary).
 export async function openSettings(ctx) {
@@ -15,7 +18,7 @@ export async function openSettings(ctx) {
   const folders = [...(s.library_folders || [])];
   const body = h(`<div>
     <div class="tabs" style="padding:0 0 8px">
-      <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung</button>
+      <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung &amp; Sprache</button>
       <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button><button class="tab" data-t="rec">Mitschnitte &amp; Downloads</button></div>
     <div data-p="lib">
       <p class="hint">Diese Ordner werden nach Musik und Videos durchsucht:</p>
@@ -27,6 +30,12 @@ export async function openSettings(ctx) {
     <div data-p="play" hidden>
       <label class="field">Erscheinungsbild</label>
       <select data-k="theme"><option value="system">Wie System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select>
+      <label class="field">Bevorzugte Tonspur (Videos und DVDs)</label>
+      <select data-k="audio_language"><option value="">Wie auf der Disc bzw. in der Datei</option>${LANGS.map((l) => `<option value="${l}">${esc(languageName(l))}</option>`).join('')}</select>
+      <label class="field">Untertitel</label>
+      <select data-k="subtitle_language"><option value="">Aus</option>${LANGS.map((l) => `<option value="${l}">${esc(languageName(l))}</option>`).join('')}</select>
+      <p class="hint">Gibt es die gewählte Sprache nicht, bleibt es bei der ersten Tonspur bzw. ohne Untertitel.
+        Während der Wiedergabe lassen sich Ton und Untertitel jederzeit umschalten.</p>
     </div>
     <div data-p="epg" hidden>
       <label class="check"><input type="checkbox" data-k="epg_enabled">Programmführer (EPG) für TV- und Radiosender laden</label>

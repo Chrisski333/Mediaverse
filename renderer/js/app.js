@@ -15,7 +15,6 @@ import { AlbumsPage, ArtistsPage, PlaylistPage, SongsPage, VideosPage } from './
 import { NowPlayingPage } from './pages/nowplaying.js';
 import { RadioPage, TvPage } from './pages/streams.js';
 import { OnlinePage } from './pages/online.js';
-import { AntennaPage } from './pages/antenna.js';
 import { $, debounce, esc, formatDuration, h } from './util.js';
 
 // Pages that are filtered by the search field in the title bar
@@ -35,7 +34,6 @@ const NAV = [
   { page: 'videos', label: 'Videos', icon: 'video' },
   { section: 'Geräte' },
   { page: 'disc', label: 'Disc-Laufwerk', icon: 'disc', id: 'nav-disc' },
-  { page: 'antenna', label: 'DAB+ & DVB-T2', icon: 'antenna' },
   { section: 'Internet' },
   { page: 'radio', label: 'Radio', icon: 'radio' },
   { page: 'tv', label: 'Fernsehen', icon: 'tv' },
@@ -49,7 +47,7 @@ class App {
     await api.connect();
     this.state = await api.get('/api/state');
     this.applyTheme();
-    this.player = new Player(this.state.settings);
+    this.player = new Player(this.state.settings, () => this.state.settings);
     this.playlists = [];
     this.pages = {};
     this.currentPage = null;
@@ -67,7 +65,6 @@ class App {
       radio: new RadioPage(ctx),
       tv: new TvPage(ctx),
       online: new OnlinePage(ctx),
-      antenna: new AntennaPage(ctx),
     };
     // All pages stay in the DOM; only the current one is visible
     const content = $('#content');
@@ -522,7 +519,7 @@ class App {
 
   // ------------------------------------------------------------ input
   // Keyboard shortcuts of the player (not while typing or while a dialog is open):
-  // Space play/pause, ←/→ seek 10 s, M mute, F full screen, P picture-in-picture,
+  // Space play/pause, ←/→ seek 10 s, Page Down/Up next/previous chapter, M mute, F full screen, P picture-in-picture,
   // R record, Escape leave full screen.
   bindKeys() {
     document.addEventListener('mousemove', () => this.armIdle());
@@ -540,6 +537,12 @@ class App {
         p.seekRelative(10);
       } else if (key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey) {
         p.seekRelative(-10);
+      } else if (key === 'PageDown' && plain && p.info?.chapters?.length > 1) {
+        e.preventDefault();
+        p.nextChapter();
+      } else if (key === 'PageUp' && plain && p.info?.chapters?.length > 1) {
+        e.preventDefault();
+        p.previousChapter();
       } else if ((key === 'm' || key === 'M') && plain) {
         p.toggleMute();
       } else if ((key === 'f' || key === 'F') && plain) {

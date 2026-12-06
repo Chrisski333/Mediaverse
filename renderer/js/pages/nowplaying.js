@@ -3,16 +3,17 @@
 // so videos are always shown here (also in full screen).
 import { coverHtml, menuButton, showMenu } from '../components.js';
 import { icon } from '../icons.js';
-import { esc, formatDuration, h } from '../util.js';
+import { esc, formatDuration, h, languageName } from '../util.js';
 import { detailText, fetchNow, showSchedule } from '../epg.js';
 
-// Menu label of an audio/subtitle track: title [language] (codec).
+// Menu label of an audio/subtitle track: language – title (codec, channels).
 function trackLabel(t) {
   const bits = [];
-  if (t.title) bits.push(t.title);
-  if (t.lang) bits.push(`[${t.lang}]`);
-  if (t.codec) bits.push(`(${t.codec})`);
-  return bits.join(' ') || `Spur ${t.id}`;
+  const lang = languageName(t.lang);
+  if (lang) bits.push(lang);
+  if (t.title && t.title !== lang) bits.push(t.title);
+  const tech = [t.codec, t['demux-channel-count'] > 2 ? `${t['demux-channel-count']} Kanäle` : ''].filter(Boolean);
+  return `${bits.join(' – ') || `Spur ${t.id}`}${tech.length ? ` (${tech.join(', ')})` : ''}`;
 }
 
 export class NowPlayingPage {
@@ -23,7 +24,9 @@ export class NowPlayingPage {
     this.el = h(`<section class="page">
       <div class="np-toolbar">
         <button class="btn" data-m="titles">${icon('disc')}Titel</button>
-        <button class="btn" data-m="chapters">${icon('queue')}Kapitel</button>
+        <button class="icon-btn" data-a="chapter-prev" title="Vorheriges Kapitel (Bild ↑)">${icon('prev')}</button>
+        <button class="btn" data-m="chapters">${icon('queue')}<span>Kapitel</span></button>
+        <button class="icon-btn" data-a="chapter-next" title="Nächstes Kapitel (Bild ↓)">${icon('next')}</button>
         <button class="btn" data-m="audio">${icon('volume')}Audio</button>
         <button class="btn" data-m="subs">${icon('subtitles')}Untertitel</button>
         <button class="btn" data-m="speed">${icon('speed')}<span>Tempo 1×</span></button>
@@ -54,9 +57,19 @@ export class NowPlayingPage {
 
     // Toolbar menus; their entries are built when the menu opens
     menuButton(this.btn.titles, () => this.titleMenu());
-    menuButton(this.btn.chapters, () => (p.info?.chapters || []).map((c, i) => ({
-      label: `${c.title || `Kapitel ${i + 1}`}  (${formatDuration(c.time)})`, action: () => p.selectChapter(i),
-    })));
+    menuButton(this.btn.chapters, () => {
+      const current = p.currentChapter();
+      return (p.info?.chapters || []).map((c, i) => ({
+        label: `${c.title || `Kapitel ${i + 1}`}  (${formatDuration(c.time)})`, checked: i === current,
+        action: () => p.selectChapter(i),
+      }));
+    });
+    this.chapterPrev = this.el.querySelector('[data-a="chapter-prev"]');
+    this.chapterNext = this.el.querySelector('[data-a="chapter-next"]');
+    this.chapterPrev.addEventListener('click', () => p.previousChapter());
+    this.chapterNext.addEventListener('click', () => p.nextChapter());
+    // "Kapitel 3/12" on the button, updated with the position
+    p.addEventListener('position', () => this.updateChapterLabel());
     // Without explicit selection the first audio track is the active one
     menuButton(this.btn.audio, () => (p.info?.tracks || []).filter((t) => t.type === 'audio').map((t, i) => ({
       label: trackLabel(t), checked: (p.video.aid ?? (i === 0 ? t.id : null)) === t.id, action: () => p.selectAudioTrack(t.id),
@@ -159,15 +172,31 @@ export class NowPlayingPage {
   }
 
   // Menu of the titles of a DVD/Blu-ray with their lengths; the current title is checked.
+  // The title table comes from the DVD's IFO files (item.disc_titles); older libmpv
+  // versions also report it in the analysis (disc_title_list), which is the fallback.
   titleMenu() {
+    const item = this.player.current;
     const info = this.player.info || {};
-    const lengths = Object.fromEntries((info.disc_title_list || []).map((t) => [t.id, t.length]));
-    const current = /:\/\/(\d+)/.exec(this.player.current?.url || '')?.[1];
-    return Array.from({ length: info.disc_titles || 0 }, (_, i) => ({
-      label: `Titel ${i + 1}${lengths[i] ? `  (${formatDuration(lengths[i])})` : ''}`,
-      checked: current != null ? Number(current) === i : info.disc_title === i,
-      action: () => this.player.selectDiscTitle(i),
+    const current = /:\/\/(\d+)/.exec(item?.url || '')?.[1];
+    const titles = item?.disc_titles || Array.from({ length: info.disc_titles || 0 }, (_, i) => ({
+      index: i, length: (info.disc_title_list || []).find((t) => t.id === i)?.length || 0,
     }));
+    const main = titles.reduce((m, t) => (t.length > (m?.length || 0) ? t : m), null);
+    return titles.map((t) => ({
+      label: `Titel ${t.index + 1}${t.length ? `  (${formatDuration(t.length)})` : ''}`
+        + `${t.chapters > 1 ? ` · ${t.chapters} Kapitel` : ''}${t === main ? ' · Hauptfilm' : ''}`,
+      checked: current != null ? Number(current) === t.index : info.disc_title === t.index,
+      action: () => this.player.selectDiscTitle(t.index),
+    }));
+  }
+
+  // Shows the current chapter on the chapter button ("Kapitel 3/12").
+  updateChapterLabel() {
+    const chapters = this.player.info?.chapters || [];
+    const label = this.btn.chapters.querySelector('span');
+    const i = this.player.currentChapter();
+    const text = chapters.length > 1 && i >= 0 ? `Kapitel ${i + 1}/${chapters.length}` : 'Kapitel';
+    if (label.textContent !== text) label.textContent = text;
   }
 
   // Switches between video and cover view and shows title/artist/album.
@@ -207,8 +236,12 @@ export class NowPlayingPage {
     const info = this.player.info;
     const video = this.player.isVideo;
     const tracks = info?.tracks || [];
-    this.btn.titles.hidden = !(info?.disc_titles > 1);
+    const item = this.player.current;
+    this.btn.titles.hidden = !((item?.disc_titles?.length || info?.disc_titles || 0) > 1);
     this.btn.chapters.hidden = !(info?.chapters?.length > 1);
+    this.chapterPrev.hidden = this.btn.chapters.hidden;
+    this.chapterNext.hidden = this.btn.chapters.hidden;
+    this.updateChapterLabel();
     this.btn.audio.hidden = !video || tracks.filter((t) => t.type === 'audio').length < 2;
     this.btn.subs.hidden = !video || !tracks.some((t) => t.type === 'sub');
     this.btn.speed.hidden = !video;

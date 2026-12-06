@@ -29,7 +29,9 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
    Zufallswiedergabe, Wiederholen, Tonspur- und Untertitelwahl, Kapitel, Wiedergabetempo,
    Vollbild, **Bild-in-Bild** (Video im kleinen, schwebenden Fenster), Drag & Drop.
 2. **DVDs und Blu-rays** – vom Laufwerk, aus einem `VIDEO_TS`/`BDMV`-Ordner oder aus einem
-   ISO-Abbild, mit Titel- und Kapitelwahl.
+   ISO-Abbild. Titelliste mit Dauer, Kapiteln und Sprachen (Hauptfilm wird erkannt, kurze
+   Extras ausgeblendet), Kapitelsprung (Bild ↑/↓), **Fortsetzen** an der zuletzt gesehenen
+   Stelle sowie bevorzugte Ton- und Untertitelsprache (Einstellungen → „Darstellung & Sprache“).
 3. **Audio-CDs abspielen und rippen** nach **WAV, MP3, M4A (AAC), OGA (Ogg Vorbis)** und
    zusätzlich **FLAC**. Album- und Titelinformationen samt Cover kommen von
    [MusicBrainz](https://musicbrainz.org) und lassen sich bearbeiten. Qualitätsstufen
@@ -79,14 +81,6 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
    Suchtreffer als Video (MP4) oder nur als Ton (M4A), mit Fortschrittsanzeige in der Seitenleiste und
    wahlweise direkt in die Mediathek. Grundlage ist [yt-dlp](https://github.com/yt-dlp/yt-dlp);
    Electron dient dabei als JavaScript-Laufzeit für YouTube.
-7. **DAB+ und DVB-T2 über Antenne:**
-   * **DAB+** mit einem RTL-SDR-Stick (Chip RTL2832U, z. B. ein älterer DVB-T-Stick) und dem freien
-     Programm [welle.io](https://www.welle.io) (`welle-cli`): Sendersuchlauf über alle Kanäle 5A–13F,
-     Wiedergabe mit Begleittext (DLS). Über `rtl_tcp` kann der Stick auch an einem anderen Rechner hängen.
-   * **DVB-T2** mit USB-Stick unter **Linux** (Sendersuchlauf mit `w_scan2` oder Import einer
-     `channels.conf`), auf allen Systemen über Netzwerk-Tuner: **Tvheadend** (z. B. Raspberry Pi mit
-     dem USB-Stick, inkl. Programmführer) und **HDHomeRun**. Verschlüsselte Sender (freenet TV)
-     werden erkannt und ausgeblendet.
 
 Helles und dunkles Erscheinungsbild, standardmäßig wie im System eingestellt:
 
@@ -100,7 +94,7 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 ```
 ┌──────────────────────── Electron ────────────────────────┐
 │ Oberfläche (HTML/CSS/JS)            <video>-Element       │
-│  Mediathek · Disc · Radio · TV · DAB+ ▲ direkt (MP4/WebM) │
+│  Mediathek · Disc · Radio · TV      ▲ direkt (MP4/WebM)   │
 │  Warteschlange · Player-Leiste       ▲ hls.js (TV-Streams)│
 │                                      ▲ Live-Umwandlung    │
 └──────────────┬───────────────────────┼────────────────────┘
@@ -109,7 +103,7 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 │ Python-Backend                                            │
 │  Mediathek (SQLite) · Laufwerke · CD-Inhaltsverzeichnis    │
 │  MusicBrainz · Rippen · Radio-/TV-Verzeichnisse            │
-│  Portale/Suche (yt-dlp) · welle-cli (DAB+) · DVB-Tuner     │
+│  Portale/Suche (yt-dlp)                                    │
 │  libmpv: Audio-Wiedergabe (Musik, CD, Radio)               │
 │  libmpv/ffmpeg: Video → fragmentiertes MP4 (H.264/AAC)     │
 └───────────────────────────────────────────────────────────┘
@@ -130,7 +124,7 @@ Formate abspielen (AVI, WMV/WMA, AC3/DTS-Ton, MPEG-2 …). Deshalb besteht die A
 electron/            Hauptprozess (startet Backend, Fenster, Menü, Dateidialoge) und Preload
 renderer/            Oberfläche: index.html, css/, js/ (Player, Seiten, Bausteine)
 mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, CD-Sektorleser, Rippen, Radio/TV, EPG,
-                     Portale und Suche, DAB+/DVB-T2 (antenna.py)
+                     Portale und Suche
 assets/              App-Symbol (icon.svg als Quelle, icon.png für die Pakete)
 mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse und Live-Umwandlung
 packaging/           PyInstaller-Build des Backends
@@ -149,16 +143,13 @@ sudo apt install python3-venv libmpv2 ffmpeg
 ```
 
 Fedora: `sudo dnf install mpv-libs ffmpeg`. Für kopiergeschützte DVDs zusätzlich `libdvdcss2`,
-für fehlerkorrigierendes Rippen `cdparanoia`, für DAB+ `welle.io`, für den DVB-T2-Suchlauf `w-scan2`.
+für fehlerkorrigierendes Rippen `cdparanoia`.
 
 ### macOS
 
 ```bash
 brew install python node mpv ffmpeg
 ```
-
-Für DAB+ welle.io von [welle.io](https://www.welle.io) installieren (bzw. `welle-cli` selbst übersetzen)
-und den Pfad ggf. auf der Seite „DAB+ & DVB-T2“ angeben.
 
 ### Windows
 
@@ -219,10 +210,11 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | F, F11, Doppelklick aufs Video | Vollbild (Esc beendet) |
 | P | Bild-in-Bild ein/aus |
 | R | Mitschnitt des aktuellen Senders starten/beenden |
+| Bild ↑ / Bild ↓ | Vorheriges / nächstes Kapitel |
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
-| Strg/⌘ + 1 … 7 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale, DAB+ & DVB-T2 |
+| Strg/⌘ + 1 … 6 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale |
 
 Medientasten der Tastatur werden ebenfalls unterstützt. Dateien, Ordner und URLs können beim
 Start übergeben oder ins Fenster gezogen werden.
@@ -259,9 +251,6 @@ Playwright mit Chromium).
   Livestreams an (nur über Joyn mit Anmeldung und Kopierschutz). Die Einträge in den Community-Listen
   stammen von Weiterverbreitern, z. B. den Teststreams des slowakischen Kabelnetzbetreibers Antik, und
   können jederzeit verschwinden. Mitschnitte sind nur für den privaten Gebrauch gestattet.
-* **DAB+ und DVB-T2** sind mit nachgebildeten Geräten (welle-cli, HDHomeRun) getestet, nicht mit echten
-  Sticks. DVB-T2 per USB-Stick funktioniert nur unter Linux (macOS und Windows bieten libmpv keinen
-  Zugriff auf DVB-Tuner); unter macOS und Windows über Tvheadend oder HDHomeRun.
 * **Programmführer:** Die Daten stammen aus Community-Quellen; nicht jeder Sender ist enthalten.
   Für Radiosender gibt es kaum EPG-Daten – angezeigt wird dort vor allem der laufende Titel.
 * **Getestet** ist die App automatisiert unter Linux: Wiedergabe von Musik, direkt

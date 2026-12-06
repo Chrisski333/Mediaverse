@@ -3,9 +3,10 @@
 // The drive list is polled every 5 s while the page is visible (not while ripping).
 // DVD/Blu-ray folders and ISO images can be opened like a disc ("fromFolder").
 import * as api from '../api.js';
-import { VirtualTable, coverHtml, emptyState, loadingState, pageHeader, toast } from '../components.js';
+import { VirtualTable, coverHtml, emptyState, loadingState, pageHeader, showMenu, toast } from '../components.js';
 import { icon } from '../icons.js';
-import { esc, formatDuration, h } from '../util.js';
+import { esc, formatDuration, h, languageName } from '../util.js';
+import { resumePoint } from '../player.js';
 
 export class DiscPage {
   constructor(ctx) {
@@ -22,6 +23,17 @@ export class DiscPage {
     this.header.add(this.select);
     this.header.button('Aktualisieren', 'refresh', { onClick: () => this.loadDrives(true) });
     this.header.button('Auswerfen', 'eject', { onClick: () => this.eject() });
+    // DVD/Blu-ray folders and ISO images can also be opened while a disc is inserted
+    const openBtn = this.header.button('Öffnen …', 'folder', {
+      onClick: () => {
+        const r = openBtn.getBoundingClientRect();
+        showMenu([
+          { label: 'DVD- oder Blu-ray-Ordner …', action: () => this.openFolder(true) },
+          { label: 'ISO-Abbild …', action: () => this.openFolder(false) },
+        ], r.left, r.bottom + 2);
+      },
+    });
+    openBtn.dataset.a = 'open-disc';
     this.body = h('<div class="page"></div>');
     this.el.append(this.header.el, this.body);
 
@@ -110,24 +122,70 @@ export class DiscPage {
   // ------------------------------------------------------------ DVD / Blu-ray
   // Panel with title selection; the main title is chosen automatically by libmpv.
   showVideoDisc(drive) {
+    const dvd = drive.disc_type === 'dvd';
     const el = h(`<div class="disc-panel"><div class="disc-top">${coverHtml(null, 'disc')}
       <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px">
         <div class="hint">${esc(drive.type_label)}</div><h1 class="page-title">${esc(drive.label || drive.name)}</h1>
-        <div class="inline" style="display:flex;gap:8px;align-items:center">Titel:
-          <select class="title-select"><option value="">Hauptfilm (automatisch)</option>
-          ${Array.from({ length: 99 }, (_, i) => `<option value="${i}">Titel ${i + 1}</option>`).join('')}</select></div>
-        <div><button class="btn primary">${icon('play')}Abspielen</button></div>
-        <p class="hint">Titel, Kapitel, Tonspuren und Untertitel wählst du während der Wiedergabe in der Leiste über dem Video.
+        <div class="disc-actions"><button class="btn primary" data-a="play">${icon('play')}Abspielen</button>
+          <button class="btn" data-a="resume" hidden>${icon('play')}<span>Fortsetzen</span></button></div>
+        <p class="hint">Kapitel, Tonspuren und Untertitel wählst du während der Wiedergabe in der Leiste über dem Video
+        (Kapitel auch mit Bild ↑/↓). Bevorzugte Sprachen für Ton und Untertitel lassen sich in den Einstellungen festlegen.
         Kopiergeschützte Discs benötigen libdvdcss (DVD) bzw. libaacs mit Schlüsseldatei (Blu-ray).
-        DVD- und Blu-ray-Menüs werden nicht angezeigt.</p></div></div></div>`);
-    el.querySelector('.btn.primary').addEventListener('click', async () => {
-      const v = el.querySelector('.title-select').value;
+        DVD- und Blu-ray-Menüs werden nicht angezeigt.</p></div></div>
+      <div class="disc-titles"></div></div>`);
+    const play = async (title, resume = null) => {
       try {
-        const item = await api.post('/api/discs/item', { drive, title: v === '' ? null : Number(v) });
+        const item = await api.post('/api/discs/item', { drive, title });
+        if (resume) item.resume_at = resume.position;
         this.ctx.player.playItems([item], 0);
       } catch (err) { toast(err.message, true); }
-    });
+    };
+    el.querySelector('[data-a="play"]').addEventListener('click', () => play(null));
     this.setBody(el);
+    if (dvd) this.loadTitles(drive, el, play);
+  }
+
+  // Title list of a DVD (from its IFO files) and the "resume" button.
+  async loadTitles(drive, el, play) {
+    let res;
+    try { res = await api.post('/api/discs/titles', { drive }); } catch (_) { return; }
+    if (this.drive !== drive || !res.titles) return;   // unreadable (e.g. unmounted): libmpv picks the main title
+    // Resume where this disc was left (position saved by the player)
+    const point = resumePoint(res.key);
+    const resumeBtn = el.querySelector('[data-a="resume"]');
+    if (point) {
+      const m = /dvd:\/\/(\d+)/.exec(point.url);
+      resumeBtn.hidden = false;
+      resumeBtn.querySelector('span').textContent = `Fortsetzen bei ${formatDuration(point.position)}`;
+      resumeBtn.addEventListener('click', () => play(m ? Number(m[1]) : null, point));
+    }
+    // Very short titles (logos, warnings, menu backgrounds) are hidden unless wanted
+    const shown = res.titles.filter((t) => t.length >= 30 || t.index === res.main);
+    const hidden = res.titles.length - shown.length;
+    const langs = (list) => [...new Set(list.map(languageName).filter(Boolean))].join(', ');
+    const host = el.querySelector('.disc-titles');
+    const render = (all) => {
+      const titles = all ? res.titles : shown;
+      host.innerHTML = `<h2>Titel</h2><div class="list title-list">${titles.map((t) => `
+        <div class="list-item title-row${t.index === res.main ? ' main' : ''}" data-i="${t.index}">
+          ${icon(t.index === res.main ? 'video' : 'disc')}
+          <span class="t-name">Titel ${t.index + 1}${t.index === res.main ? ' · Hauptfilm' : ''}</span>
+          <span class="sub">${esc([formatDuration(t.length), t.chapters > 1 ? `${t.chapters} Kapitel` : '',
+            t.angles > 1 ? `${t.angles} Blickwinkel` : '', langs(t.audio.map((a) => a.lang)),
+            t.subtitles.length ? `UT: ${langs(t.subtitles) || t.subtitles.length}` : ''].filter(Boolean).join(' · '))}</span>
+          <button class="icon-btn" data-a="play-title" title="Abspielen">${icon('play')}</button></div>`).join('')}</div>
+        ${hidden && !all ? `<button class="btn link" data-a="all-titles">${hidden} kurze Titel anzeigen</button>` : ''}`;
+    };
+    render(false);
+    host.addEventListener('click', (e) => {
+      if (e.target.closest('[data-a="all-titles"]')) { render(true); return; }
+      const row = e.target.closest('.title-row');
+      if (row && e.target.closest('[data-a="play-title"]')) play(Number(row.dataset.i));
+    });
+    host.addEventListener('dblclick', (e) => {
+      const row = e.target.closest('.title-row');
+      if (row) play(Number(row.dataset.i));
+    });
   }
 
   // ------------------------------------------------------------ audio CD

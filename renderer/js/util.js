@@ -51,3 +51,22 @@ export const KIND_ICON = {
 
 // Item kinds played by the video engine (<video> element); all others go to libmpv.
 export const VIDEO_KINDS = new Set(['video', 'tv', 'dvd', 'bluray']);
+
+// Language codes: ISO 639-2 (three letters, as in many video files) → ISO 639-1 (as on DVDs)
+const LANG3 = { deu: 'de', ger: 'de', eng: 'en', fra: 'fr', fre: 'fr', spa: 'es', ita: 'it', nld: 'nl', dut: 'nl',
+  pol: 'pl', por: 'pt', tur: 'tr', rus: 'ru', jpn: 'ja', zho: 'zh', chi: 'zh', swe: 'sv', dan: 'da', nor: 'no',
+  fin: 'fi', ces: 'cs', cze: 'cs', hun: 'hu', gre: 'el', ell: 'el' };
+
+// Normalised two-letter language code of a track ('' if unknown).
+export function langCode(lang) {
+  const l = (lang || '').toLowerCase();
+  return LANG3[l] || (l.length === 2 ? l : '');
+}
+
+// German name of a language code ("de" → "Deutsch"); the code itself if unknown.
+const LANGUAGE_NAMES = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['de'], { type: 'language' }) : null;
+export function languageName(lang) {
+  const code = langCode(lang) || lang;
+  if (!code) return '';
+  try { return LANGUAGE_NAMES?.of(code) || code; } catch (_) { return code; }
+}
