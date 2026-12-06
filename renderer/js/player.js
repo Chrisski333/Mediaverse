@@ -83,7 +83,9 @@ class VideoEngine {
     v.addEventListener('waiting', () => active() && this.player.emit('buffering', true));
     v.addEventListener('ended', () => active() && this.player.onEnded());
     v.addEventListener('error', () => active() && this.onVideoError());
-    api.on('video.error', (d) => active() && this.mode === 'transcode' && this.fallback(d.message));
+    // only errors of the conversion currently playing (late errors of an earlier one are ignored)
+    api.on('video.error', (d) => active() && this.mode === 'transcode' && d.session === this.sessionId
+      && this.fallback(d.message));
   }
 
   // Status text over the video area (null hides it).
@@ -111,6 +113,7 @@ class VideoEngine {
     this.aid = null;
     this.sid = null;
     this.tried = new Set();      // ways already tried: hls, direct, transcode, encode
+    this.sessionId = null;       // backend conversion currently shown
     this.forceEncode = false;
     this.remuxed = false;
     this.lastError = '';
@@ -251,6 +254,7 @@ class VideoEngine {
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     this.mode = 'transcode';
     this.offset = start || 0;
+    this.sessionId = res.id;
     this.el.src = api.streamUrl(res.id);
     this.el.play().catch(() => {});
   }
@@ -407,6 +411,19 @@ export class Player extends EventTarget {
 
   // Reports an error and skips to the next item (if any), otherwise stops.
   onError(message) {
+    // Station with further streams (from other station lists): try the next one first
+    const item = this.current;
+    if (item?.alternatives?.length) {
+      const alt = item.alternatives.shift();
+      item.url = alt.url;
+      item.options = {
+        ...(alt.user_agent ? { 'user-agent': alt.user_agent } : {}),
+        ...(alt.referrer ? { referrer: alt.referrer } : {}),
+      };
+      this.video.status('Anderer Stream des Senders wird versucht …');
+      this.loadCurrent();
+      return;
+    }
     this.emit('error', message || 'Wiedergabe fehlgeschlagen');
     this.video.status(null);
     if (this.queue.length > 1 && this.index < this.queue.length - 1) {

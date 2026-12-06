@@ -348,6 +348,14 @@ legend { color: var(--dim); padding: 0 4px; }
 #recordings .rec-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #recordings .rec-time { color: var(--dim); font-variant-numeric: tabular-nums; }
 #recordings .btn { padding: 2px 8px; font-size: 11px; }
+#downloads { padding: 6px 4px 0; font-size: 12px; }
+#downloads .dl-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+#downloads .dl-row > .icon { width: 16px; height: 16px; flex: none; color: var(--accent); }
+#downloads .dl-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#downloads .dl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#downloads progress { width: 100%; height: 4px; }
+#downloads .dl-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#downloads .btn { padding: 2px 8px; font-size: 11px; }
 .toast-action { margin-left: 6px; }
 .station-logo { width: 28px; height: 28px; border-radius: 6px; object-fit: contain; background: #fff; vertical-align: middle; margin-right: 8px; }
 .cover-ph.station-logo { display: inline-flex; vertical-align: middle; background: var(--elevated); }

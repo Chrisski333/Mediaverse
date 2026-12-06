@@ -50,7 +50,9 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv),
      dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz) und SAT.1 (sofern der
      Stream des Weiterverbreiters erreichbar ist); eigene M3U-Listen
-     und Sender-URLs möglich. Radiosender, die in diesen Listen auftauchen, werden erkannt und
+     und Sender-URLs möglich. Steht ein Sender in mehreren Listen (oder mehrfach in einer), hat die
+     iptv-org-Adresse Vorrang; die übrigen Adressen dienen als **Ersatz-Streams**, auf die Mediaverse
+     automatisch umschaltet, wenn ein Stream nicht läuft. Radiosender, die in diesen Listen auftauchen, werden erkannt und
      standardmäßig ausgeblendet („Radiosender anzeigen“); Streams ohne Bild laufen automatisch
      über die Audio-Wiedergabe.
    * **Mitschnitte** von Radio- und TV-Sendern ohne Qualitätsverlust (Taste R), auch mehrere
@@ -73,7 +75,9 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
    den eigenen Player (Warteschlange, Bild-in-Bild, Vollbild). Die **übergreifende Suche** durchsucht auf
    einmal die Mediatheken von ARD, ZDF, ORF, SRF, 3sat, ARTE, KiKA, phoenix u. a. (über
    [MediathekViewWeb](https://mediathekviewweb.de)), YouTube, Dailymotion, das Internet Archive und
-   PeerTube; Treffer laufen per Doppelklick. Grundlage ist [yt-dlp](https://github.com/yt-dlp/yt-dlp);
+   PeerTube; Treffer laufen per Doppelklick. **Herunterladen** lassen sich geöffnete Sendungen und
+   Suchtreffer als Video (MP4) oder nur als Ton (M4A), mit Fortschrittsanzeige in der Seitenleiste und
+   wahlweise direkt in die Mediathek. Grundlage ist [yt-dlp](https://github.com/yt-dlp/yt-dlp);
    Electron dient dabei als JavaScript-Laufzeit für YouTube.
 7. **DAB+ und DVB-T2 über Antenne:**
    * **DAB+** mit einem RTL-SDR-Stick (Chip RTL2832U, z. B. ein älterer DVB-T-Stick) und dem freien

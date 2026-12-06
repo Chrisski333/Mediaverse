@@ -16,7 +16,7 @@ export async function openSettings(ctx) {
   const body = h(`<div>
     <div class="tabs" style="padding:0 0 8px">
       <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung</button>
-      <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button><button class="tab" data-t="rec">Mitschnitte</button></div>
+      <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button><button class="tab" data-t="rec">Mitschnitte &amp; Downloads</button></div>
     <div data-p="lib">
       <p class="hint">Diese Ordner werden nach Musik und Videos durchsucht:</p>
       <div class="folder-list"></div>
@@ -42,6 +42,12 @@ export async function openSettings(ctx) {
       <p class="hint">Mitschnitte starten mit dem Aufnahmeknopf in der Player-Leiste oder der Taste R. Der Stream wird
         ohne Qualitätsverlust gespeichert (Radio meist als MP3/AAC, TV als MPEG-TS). Mitschnitte sind nur für den
         privaten Gebrauch erlaubt; manche Sender schließen Aufnahmen technisch oder rechtlich aus.</p>
+      <label class="field">Ordner für Downloads aus Mediatheken und Portalen</label>
+      <div style="display:flex;gap:8px"><input type="text" data-k="download_folder"><button class="btn" data-a="dldir">…</button></div>
+      <label class="check"><input type="checkbox" data-k="download_add_to_library">Heruntergeladene Dateien zur Mediathek hinzufügen</label>
+      <p class="hint">Downloads starten auf der Seite „Mediatheken &amp; Portale“ (Knopf „Herunterladen“ bzw. in den
+        Suchergebnissen). Videos werden als MP4 gespeichert, „Nur Ton“ als M4A. Bitte die Nutzungsbedingungen der
+        Portale und das Urheberrecht beachten; kopiergeschützte Inhalte lassen sich nicht herunterladen.</p>
     </div>
     <div data-p="rip" hidden>
       <label class="field">Standardformat</label>
@@ -89,6 +95,11 @@ export async function openSettings(ctx) {
       renderFolders();
     }
     if (a === 'remove' && selected >= 0) { folders.splice(selected, 1); selected = -1; renderFolders(); }
+    if (a === 'dldir') {
+      const inp = body.querySelector('[data-k="download_folder"]');
+      const paths = await window.native.openDialog({ directory: true, title: 'Ordner für Downloads', defaultPath: inp.value });
+      if (paths.length) inp.value = paths[0];
+    }
     if (a === 'recdir') {
       const inp = body.querySelector('[data-k="record_folder"]');
       const paths = await window.native.openDialog({ directory: true, title: 'Ordner für Mitschnitte', defaultPath: inp.value });

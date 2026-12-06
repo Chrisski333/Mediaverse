@@ -81,8 +81,27 @@ def test_free_tv_filter_and_merge():
     de = streams.filter_free_tv(stations, streams.FREE_TV_GROUPS["de"])
     assert [s.name for s in de] == ["Das Erste"] and de[0].epg_id == "DasErste.de"
     assert [s.name for s in streams.filter_free_tv(stations, streams.FREE_TV_GROUPS["uk"])] == ["BBC One"]
-    merged = streams.merge_stations(de, [Station("Das Erste HD", "https://other/x.m3u8"), Station("ZDF", "https://z")])
+    merged = streams.merge_stations(de, [Station("Das Erste HD", "https://other/x.m3u8", user_agent="UA"),
+                                         Station("ZDF", "https://z")])
     assert [s.name for s in merged] == ["Das Erste", "ZDF"]
+    # the stream of the later list is kept as alternative instead of being dropped
+    assert merged[0].alternatives == [{"url": "https://other/x.m3u8", "user_agent": "UA", "referrer": ""}]
+
+
+def test_tv_country_prefers_iptv_org_and_keeps_free_tv_as_alternative(monkeypatch):
+    """As in the first versions, iptv-org's stream plays; Free-TV's (often geo-blocked) is the fallback."""
+    monkeypatch.setattr(streams, "fetch_iptv_org_country", lambda code: [
+        Station("Das Erste", "https://daserste/int/master.m3u8", "tv"),
+        Station("ZDFneo", "https://a/zdfneo.m3u8", "tv"), Station("ZDFneo", "https://b/zdfneo.m3u8", "tv")])
+    monkeypatch.setattr(streams, "fetch_free_tv", lambda code: [
+        Station("Das Erste HD", "https://daserste/de/master.m3u8", "tv", tags="Geoblocking"),
+        Station("Phoenix", "https://phoenix.m3u8", "tv")])
+    monkeypatch.setattr(streams, "probe_candidates", lambda code, present: [])
+    st = {s.name: s for s in streams.fetch_tv_country("de")}
+    assert st["Das Erste"].url == "https://daserste/int/master.m3u8"
+    assert [a["url"] for a in st["Das Erste"].alternatives] == ["https://daserste/de/master.m3u8"]
+    assert st["ZDFneo"].url == "https://a/zdfneo.m3u8" and st["ZDFneo"].alternatives[0]["url"] == "https://b/zdfneo.m3u8"
+    assert "Phoenix" in st
 
 
 class FakeRadioBrowser:
