@@ -15,10 +15,11 @@ import { AlbumsPage, ArtistsPage, PlaylistPage, SongsPage, VideosPage } from './
 import { NowPlayingPage } from './pages/nowplaying.js';
 import { RadioPage, TvPage } from './pages/streams.js';
 import { OnlinePage } from './pages/online.js';
+import { ConvertPage } from './pages/convert.js';
 import { $, debounce, esc, formatDuration, h } from './util.js';
 
 // Pages that are filtered by the search field in the title bar
-const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos']);
+const LIBRARY_PAGES = new Set(['recent', 'songs', 'albums', 'artists', 'videos', 'recent-videos']);
 
 // Sidebar: section headings and page entries (the playlists are filled in dynamically)
 const NAV = [
@@ -26,14 +27,18 @@ const NAV = [
   { page: 'now', label: 'Aktuelle Wiedergabe', icon: 'play' },
   { section: 'Wiedergabelisten' },
   { playlists: true },
-  { section: 'Mediathek' },
-  { page: 'recent', label: 'Zuletzt hinzugefügt', icon: 'clock' },
+  // The media library is split into audio and video
+  { section: 'Audio' },
   { page: 'songs', label: 'Titel', icon: 'music' },
   { page: 'albums', label: 'Alben', icon: 'album' },
   { page: 'artists', label: 'Interpreten', icon: 'artist' },
-  { page: 'videos', label: 'Videos', icon: 'video' },
-  { section: 'Geräte' },
+  { page: 'recent', label: 'Zuletzt hinzugefügt', icon: 'clock' },
+  { section: 'Video' },
+  { page: 'videos', label: 'Alle Videos', icon: 'video' },
+  { page: 'recent-videos', label: 'Zuletzt hinzugefügt', icon: 'clock' },
+  { section: 'Geräte & Werkzeuge' },
   { page: 'disc', label: 'Disc-Laufwerk', icon: 'disc', id: 'nav-disc' },
+  { page: 'convert', label: 'Konvertieren', icon: 'convert' },
   { section: 'Internet' },
   { page: 'radio', label: 'Radio', icon: 'radio' },
   { page: 'tv', label: 'Fernsehen', icon: 'tv' },
@@ -60,6 +65,8 @@ class App {
       albums: new AlbumsPage(ctx),
       artists: new ArtistsPage(ctx),
       videos: new VideosPage(ctx),
+      'recent-videos': new VideosPage(ctx, { title: 'Zuletzt hinzugefügte Videos', recent: true }),
+      convert: new ConvertPage(ctx),
       playlist: new PlaylistPage(ctx),
       disc: new DiscPage(ctx),
       radio: new RadioPage(ctx),
@@ -106,6 +113,7 @@ class App {
       trackMenu: (rows, e, extra) => this.trackMenu(rows, e, extra),
       addLibraryFolder: () => this.addLibraryFolder(),
       refreshLibrary: () => this.refreshLibrary(),
+      refreshStations: () => { this.pages.radio.show(); this.pages.tv.show(); },
       refreshPlaylists: () => this.refreshPlaylists(),
       renamePlaylist: (id) => this.renamePlaylist(id),
       exportPlaylist: (id) => this.exportPlaylist(id),
@@ -452,6 +460,10 @@ class App {
         ...(this.playlists.length ? ['sep'] : []),
         ...this.playlists.map((pl) => ({ label: pl.name, action: () => this.addToPlaylist(ids, pl.id) })),
       ] } : null,
+      rows.some((r) => r.path) ? { label: 'Konvertieren …', action: () => {
+        this.pages.convert.addFiles(rows.map((r) => r.path).filter(Boolean));
+        this.showPage('convert');
+      } } : null,
       ...(rows.length === 1 && rows[0].path ? ['sep', { label: 'Im Dateimanager anzeigen', action: () => window.native.showItemInFolder(rows[0].path) }] : []),
       ...(extra.length ? extra : (ids.length && this.currentPage !== 'playlist' ? ['sep', {
         label: 'Aus der Mediathek entfernen',

@@ -145,6 +145,13 @@ def build_routes(api: Api) -> list[Route]:
         ("POST", r"/api/download/start", lambda q, b: api.download_start(b["url"], b.get("mode", "video"),
                                                                          b.get("title", ""))),
         ("POST", r"/api/download/cancel", lambda q, b: api.download_cancel(b["id"])),
+        ("GET", r"/api/convert/options", lambda q, b: api.converter.options()),
+        ("GET", r"/api/convert", lambda q, b: api.converter.list()),
+        ("POST", r"/api/convert/start", lambda q, b: api.convert_start(
+            b["paths"], b["profile"], b.get("quality", "medium"), b.get("height", ""), b.get("folder", ""),
+            bool(b.get("add_to_library")))),
+        ("POST", r"/api/convert/cancel", lambda q, b: api.convert_cancel(b["id"])),
+        ("POST", r"/api/convert/clear", lambda q, b: api.converter.clear()),
         ("GET", r"/api/tv/resolve", lambda q, b: api.resolve_stream(_q(q, "url"))),
         ("GET", r"/api/tv", lambda q, b: api.tv(_q(q, "country"), _q(q, "category"), _q(q, "url"))),
     ]

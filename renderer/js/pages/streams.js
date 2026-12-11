@@ -1,8 +1,14 @@
-// Internet radio (radio-browser.info) and free-to-air TV streams (Free-TV, iptv-org).
+// Internet radio (radio-browser.info, Kodinerds) and free-to-air TV streams (iptv-org,
+// Free-TV, Kodinerds).
 //
 // RadioPage and TvPage share StationsPage: a "discover" tab with the station list of
 // the chosen source and a "favourites" tab. Favourites are stored in the settings
 // (radio_favorites / tv_favorites). The "now playing" column comes from the EPG.
+//
+// The backend groups all streams of a station into one entry (station.streams). A
+// station with several streams can be expanded to show them; the user picks the
+// default stream (settings.station_defaults) and can hide stations or single streams
+// (settings.hidden_stations / hidden_streams, managed in Settings → "Sender").
 import * as api from '../api.js';
 import { VirtualTable, emptyState, loadingState, pageHeader, prompt, showMenu, toast } from '../components.js';
 import { icon } from '../icons.js';
@@ -16,6 +22,38 @@ const RADIO_COUNTRIES = { '': 'Weltweit', DE: 'Deutschland', AT: 'Österreich', 
 const RADIO_TAGS = ['', 'pop', 'rock', 'news', 'jazz', 'classical', 'electronic', 'hits', '80s', '90s', 'oldies',
   'schlager', 'hip hop', 'chillout', 'talk', 'sport', 'kinder'];
 
+// Streams of a station (stations saved by older versions have none: their own address)
+function allStreams(s) {
+  return s.streams?.length ? s.streams : [{ name: s.name, url: s.url, user_agent: s.user_agent || '',
+    referrer: s.referrer || '', source: s.source || '', codec: s.codec || '', bitrate: s.bitrate || 0, tags: s.tags || '' }];
+}
+
+// Key identifying a station in the settings (custom stations have only their address)
+export function stationKey(s) { return s.key || `url:${s.url}`; }
+
+// Applies the user's choices to a station from the backend: hidden streams are removed
+// and the default stream becomes the station's own address. Returns null if the station
+// (or all of its streams) is hidden.
+export function stationView(s, settings) {
+  const key = stationKey(s);
+  if ((settings.hidden_stations || []).some((x) => x.key === key)) return null;
+  const hiddenUrls = new Set((settings.hidden_streams || []).filter((x) => x.key === key).map((x) => x.url));
+  const streams = allStreams(s).filter((x) => !hiddenUrls.has(x.url));
+  if (!streams.length) return null;
+  const wanted = (settings.station_defaults || {})[key];
+  const def = streams.find((x) => x.url === wanted) || streams[0];
+  return { ...s, key, url: def.url, user_agent: def.user_agent || '', referrer: def.referrer || '',
+    codec: def.codec || s.codec || '', bitrate: def.bitrate || s.bitrate || 0,
+    streams, defaultUrl: def.url, isCustomDefault: def.url === wanted && streams.length > 1 };
+}
+
+// Label of a stream in the expanded list: its own name (if it differs from the station),
+// otherwise "Stream n", plus its source
+function streamLabel(station, stream, index) {
+  const name = stream.name && stream.name !== station.name ? stream.name : `Stream ${index + 1}`;
+  return stream.source ? `${name} · ${stream.source}` : name;
+}
+
 // Common base of the radio and TV pages. Subclasses provide fetch() and may override
 // filterText(), filterKinds() and epgCountry().
 class StationsPage {
@@ -27,6 +65,7 @@ class StationsPage {
     this.shown = [];           // rows currently in the table (for the EPG request)
     this.epg = {};             // stream URL → { now, next }
     this.tab = 'discover';     // discover | fav
+    this.expanded = new Set(); // keys of the stations whose streams are shown
     this.loaded = false;       // the station list is loaded on first show
     this.el = h('<section class="page"></section>');
     this.header = pageHeader(title, subtitle);
@@ -41,13 +80,29 @@ class StationsPage {
       rowHeight: 38,
       columns: [
         { key: 'name', label: 'Sender', width: '2fr', sort: (s) => s.name.toLowerCase(), render: (s) => this.nameCell(s) },
-        { key: 'epg', label: 'Jetzt läuft', width: '1.6fr', nosort: true, render: (s) => this.epgCell(s) },
-        { key: 'country', label: 'Land', width: '64px', render: (s) => esc((s.country || '').toUpperCase()) },
+        { key: 'epg', label: 'Jetzt läuft', width: '1.6fr', nosort: true, render: (s) => (s.parent ? '' : this.epgCell(s)) },
+        { key: 'country', label: 'Land', width: '64px', render: (s) => (s.parent ? '' : esc((s.country || '').toUpperCase())) },
         { key: 'tags', label: 'Kategorie', width: '1.1fr', render: (s) => esc((s.tags || '').replace(/,/g, ', ').slice(0, 120)) },
         { key: 'codec', label: 'Format', width: '130px', render: (s) => esc(`${s.codec || ''}${s.bitrate ? ` ${s.bitrate} kbit/s` : ''}`) },
       ],
+      parentOf: (r) => r.parent || null,
       onActivate: (rows, i) => this.play(rows[i]),
       onContext: (rows, _idx, e) => this.menu(rows[0], e),
+    });
+    // Arrow in front of stations with several streams: show/hide the streams
+    this.table.body.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-exp]');
+      if (!btn) return;
+      const row = this.table.rows[Number(btn.closest('.row')?.dataset.i)];
+      if (row) this.toggleExpand(row);
+    });
+    // Right/left arrow keys open/close the selected station
+    this.table.body.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const row = this.table.rows[this.table.anchor];
+      const station = row?.parent || row;
+      if (!station || station.streams.length < 2) return;
+      if ((e.key === 'ArrowRight') !== this.expanded.has(station.key)) { e.preventDefault(); this.toggleExpand(station); }
     });
     this.status = h('<div class="page"></div>');
     this.epgHint = h('<p class="hint epg-hint" hidden></p>');
@@ -88,16 +143,73 @@ class StationsPage {
   }
 
   // Station cell: logo (placeholder icon if missing), favourite star and name.
+  // Stream rows below an expanded station show the default mark and the stream name.
   nameCell(s) {
+    if (s.parent) {
+      const def = s.url === s.parent.defaultUrl;
+      return `<span class="stream-row${def ? ' default' : ''}">${def
+        ? `<span class="default-mark" title="Standard-Stream">${icon('check_circle')}</span>`
+        : '<span class="default-mark"></span>'}${esc(s.label)}</span>`;
+    }
+    const many = s.streams.length > 1;
+    const exp = many
+      ? `<button class="expander" data-exp title="${this.expanded.has(s.key) ? 'Streams ausblenden' : 'Alle Streams anzeigen'}">${icon(this.expanded.has(s.key) ? 'expand_more' : 'chevron_right')}</button>`
+      : '<span class="expander"></span>';
     const fav = this.isFav(s) ? `<span class="fav">★ </span>` : '';
     const logo = s.logo && /^https?:/.test(s.logo)
       ? `<img class="station-logo" src="${esc(s.logo)}" loading="lazy" alt="" data-ph="${this.kind === 'tv' ? 'tv' : 'radio'}">`
       : `<span class="station-ph">${icon(this.kind === 'tv' ? 'tv' : 'radio')}</span>`;
-    return `${logo}${fav}${esc(s.name)}`;
+    const count = many ? ` <span class="stream-count" title="${s.streams.length} Streams">${s.streams.length}</span>` : '';
+    return `${exp}${logo}${fav}${esc(s.name)}${count}`;
+  }
+
+  // Shows or hides the streams of a station.
+  toggleExpand(row) {
+    const station = row.parent || row;
+    if (this.expanded.has(station.key)) this.expanded.delete(station.key); else this.expanded.add(station.key);
+    const top = this.table.body.scrollTop;
+    this.show();
+    this.table.body.scrollTop = top;
+    const i = this.table.rows.indexOf(this.table.rows.find((r) => r.key === station.key && !r.parent));
+    if (i >= 0) { this.table.selection = new Set([i]); this.table.anchor = i; this.table.render(); }
   }
 
   favorites() { return this.ctx.state.settings[this.favKey] || []; }
-  isFav(s) { return this.favorites().some((f) => f.url === s.url); }
+  isFav(s) {
+    const st = s.parent || s;
+    return this.favorites().some((f) => (f.key && st.key ? f.key === st.key : f.url === st.url));
+  }
+
+  // Saves settings values (and keeps the local copy of the state in step).
+  async saveSettings(values) {
+    Object.assign(this.ctx.state.settings, values);
+    await api.post('/api/settings', { values });
+  }
+
+  // Makes a stream the one played when the (collapsed) station is started.
+  async setDefault(row) {
+    const station = row.parent;
+    const defaults = { ...(this.ctx.state.settings.station_defaults || {}), [station.key]: row.url };
+    await this.saveSettings({ station_defaults: defaults });
+    toast(`Standard-Stream für „${station.name}“ festgelegt`);
+    this.show();
+  }
+
+  // Hides a station or a single stream (they can be shown again in Settings → "Sender").
+  async hide(row) {
+    const st = this.ctx.state.settings;
+    if (row.parent) {
+      const station = row.parent;
+      const list = [...(st.hidden_streams || []), { key: station.key, station: station.name, name: row.label, url: row.url, kind: this.kind }];
+      await this.saveSettings({ hidden_streams: list });
+      toast(`Stream von „${station.name}“ ausgeblendet`);
+    } else {
+      const list = [...(st.hidden_stations || []), { key: row.key, name: row.name, kind: this.kind }];
+      await this.saveSettings({ hidden_stations: list });
+      toast(`„${row.name}“ ausgeblendet – wieder anzeigen unter Einstellungen → Sender`);
+    }
+    this.show();
+  }
 
   // Stores the favourites in the settings (and the local copy of the state).
   async saveFavorites(list) {
@@ -108,11 +220,14 @@ class StationsPage {
   // Adds a station to or removes it from the favourites.
   async toggleFav(s) {
     const favs = this.favorites();
+    s = s.parent || s;
     if (this.isFav(s)) {
-      await this.saveFavorites(favs.filter((f) => f.url !== s.url));
+      await this.saveFavorites(favs.filter((f) => !(f.key && s.key ? f.key === s.key : f.url === s.url)));
       toast(`„${s.name}“ aus Favoriten entfernt`);
     } else {
-      await this.saveFavorites([...favs, s]);
+      // stored as received from the backend (all streams; the view is applied on display)
+      const { parent, label, defaultUrl, isCustomDefault, ...plain } = this.raw.get(s.key) || s;
+      await this.saveFavorites([...favs, plain]);
       toast(`„${s.name}“ zu Favoriten hinzugefügt`);
     }
     this.show();
@@ -172,9 +287,18 @@ class StationsPage {
 
   // Renders the rows of the active tab (with local filters) and requests the EPG.
   show() {
-    let rows = this.tab === 'fav' ? this.favorites() : this.stations;
+    const settings = this.ctx.state.settings;
+    const source = this.tab === 'fav' ? this.favorites() : this.stations;
+    this.raw = new Map(source.map((s) => [stationKey(s), s]));
+    // favourites stay visible even if hidden in the lists
+    let rows = source.map((s) => (this.tab === 'fav'
+      ? stationView(s, { ...settings, hidden_stations: [] }) || stationView(s, {})
+      : stationView(s, settings))).filter(Boolean);
     const f = this.filterText().toLowerCase();
-    if (f && this.tab === 'discover') rows = rows.filter((s) => s.name.toLowerCase().includes(f) || (s.tags || '').toLowerCase().includes(f));
+    if (f && this.tab === 'discover') {
+      rows = rows.filter((s) => s.name.toLowerCase().includes(f) || (s.tags || '').toLowerCase().includes(f)
+        || s.streams.some((x) => (x.name || '').toLowerCase().includes(f)));
+    }
     if (this.tab === 'discover') rows = this.filterKinds(rows);
     if (!rows.length) {
       this.setStatus(this.tab === 'fav'
@@ -184,7 +308,12 @@ class StationsPage {
     }
     this.setStatus(null);
     this.shown = rows;
-    this.table.setRows(rows);
+    // expanded stations are followed by one row per stream
+    const table = rows.flatMap((s) => (s.streams.length > 1 && this.expanded.has(s.key)
+      ? [s, ...s.streams.map((x, i) => ({ ...x, parent: s, key: s.key, label: streamLabel(s, x, i),
+        name: s.name, tags: x.tags && x.tags !== s.tags ? x.tags : '' }))]
+      : [s]));
+    this.table.setRows(table);
     this.requestEpg();
   }
 
@@ -192,7 +321,11 @@ class StationsPage {
   filterKinds(rows) { return rows; }
 
   // Plays a station; user agent/referrer required by some streams are passed on.
-  play(s) {
+  // A station plays its default stream (the other streams are tried if it fails); a
+  // stream row plays that stream.
+  play(row) {
+    const s = row.parent ? { ...row.parent, url: row.url, user_agent: row.user_agent, referrer: row.referrer,
+      streams: [row] } : row;
     // Radio stations from TV lists play via audio ("stream" switches to video if a picture appears)
     const kind = this.kind === 'tv' && s.kind === 'radio' ? 'stream' : this.kind;
     this.ctx.player.playItems([{ url: s.url, title: s.name, artist: '', album: (s.country || '').toUpperCase(),
@@ -202,18 +335,39 @@ class StationsPage {
         ...(s.referrer ? { referrer: s.referrer } : {}),
       },
       display_title: s.name, epg_id: s.epg_id || '', epg_country: this.epgCountry(),
-      alternatives: (s.alternatives || []).map((a) => ({ ...a })) }], 0);
+      alternatives: (s.streams || []).filter((x) => x.url !== s.url)
+        .map((x) => ({ url: x.url, user_agent: x.user_agent || '', referrer: x.referrer || '' })) }], 0);
     // radio-browser.info counts clicks to rank popular stations
     if (this.kind === 'radio' && s.uuid) api.post('/api/radio/click', { uuid: s.uuid }).catch(() => {});
   }
 
   // Context menu of a station.
   menu(s, e) {
+    const copy = { label: 'Stream-Adresse kopieren', action: () => navigator.clipboard.writeText(s.url).catch(() => {}) };
+    if (s.parent) {   // a single stream of an expanded station
+      const isDefault = s.url === s.parent.defaultUrl;
+      showMenu([
+        { label: 'Diesen Stream abspielen', action: () => this.play(s) },
+        { label: isDefault ? 'Ist Standard-Stream' : 'Als Standard-Stream festlegen', checked: isDefault,
+          disabled: isDefault, action: () => this.setDefault(s) },
+        'sep',
+        { label: 'Stream ausblenden', disabled: s.parent.streams.length < 2, action: () => this.hide(s) },
+        copy,
+      ], e.clientX, e.clientY);
+      return;
+    }
+    const many = s.streams.length > 1;
     showMenu([
       { label: 'Abspielen', action: () => this.play(s) },
+      many ? { label: this.expanded.has(s.key) ? 'Streams ausblenden' : `Alle Streams anzeigen (${s.streams.length})`,
+        action: () => this.toggleExpand(s) } : null,
+      many ? { label: 'Standard-Stream', submenu: s.streams.map((x, i) => ({ label: streamLabel(s, x, i),
+        checked: x.url === s.defaultUrl, action: () => this.setDefault({ ...x, parent: s }) })) } : null,
       { label: 'Programm anzeigen …', disabled: !this.epg[s.url], action: () => showSchedule(s) },
+      'sep',
       { label: this.isFav(s) ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen', action: () => this.toggleFav(s) },
-      { label: 'Stream-Adresse kopieren', action: () => navigator.clipboard.writeText(s.url).catch(() => {}) },
+      this.tab === 'discover' ? { label: 'Sender ausblenden', action: () => this.hide(s) } : null,
+      copy,
     ], e.clientX, e.clientY);
   }
 }
@@ -223,7 +377,7 @@ class StationsPage {
 export class RadioPage extends StationsPage {
   constructor(ctx) {
     super(ctx, { kind: 'radio', title: 'Radio', favKey: 'radio_favorites',
-      subtitle: 'Über 40 000 frei empfangbare Sender aus dem Community-Verzeichnis radio-browser.info' });
+      subtitle: 'Über 40 000 frei empfangbare Sender (radio-browser.info und Kodinerds-Liste)' });
     this.header.button('Eigener Sender …', 'add', { onClick: () => this.addCustom() });
     this.search = h('<input type="search" placeholder="Sender suchen …" style="width:220px">');
     this.country = h(`<select class="radio-source"><optgroup label="Länder">${Object.entries(RADIO_COUNTRIES).map(([k, v]) => `<option value="${k}" ${k === 'DE' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</optgroup>
@@ -264,7 +418,7 @@ export class RadioPage extends StationsPage {
 export class TvPage extends StationsPage {
   constructor(ctx) {
     super(ctx, { kind: 'tv', title: 'Fernsehen', favKey: 'tv_favorites',
-      subtitle: 'Frei empfangbare Live-Streams von TV-Sendern (Senderlisten von Free-TV und iptv-org)' });
+      subtitle: 'Frei empfangbare Live-Streams von TV-Sendern (Senderlisten von iptv-org, Free-TV und Kodinerds)' });
     this.customUrl = null;     // address of a user-loaded M3U list (replaces the source)
     this.header.button('M3U-Liste laden …', 'link', { onClick: () => this.loadM3u() });
     this.header.button('Eigener Sender …', 'add', { onClick: () => this.addCustom() });

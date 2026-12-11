@@ -1,9 +1,14 @@
 """Freely accessible radio and TV streams.
 
 * Radio: community directory https://www.radio-browser.info (free API, > 40,000 stations)
-* TV: free-to-air channels from the public lists of https://github.com/iptv-org/iptv
-  and https://github.com/Free-TV/IPTV
+* TV: free-to-air channels from the public lists of https://github.com/iptv-org/iptv,
+  https://github.com/Free-TV/IPTV and https://github.com/jnk22/kodinerds-iptv
+* Radio (additionally): the Kodinerds radio list (Germany, Austria, Switzerland, UK …)
 * SRG SSR (Switzerland): official live streams via the public Play API
+
+All lists contain several streams of many stations – the same programme from different
+sources, in different qualities or as regional/language variants. ``group_stations``
+combines them into one ``Station`` per station with all its ``streams``.
 """
 
 from __future__ import annotations
@@ -46,12 +51,22 @@ TV_COUNTRIES = {
 
 # Curated Free-TV list; its entries are grouped by country names
 FREE_TV_URL = "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"
+# (every country of TV_COUNTRIES that Free-TV lists; up to 0.6 the countries from "cz" on
+# were missing, so their Free-TV streams never appeared)
 FREE_TV_GROUPS: dict[str, tuple[str, ...]] = {
     "de": ("Germany",), "at": ("Austria",), "ch": ("Switzerland",), "uk": ("UK", "United Kingdom"),
     "ie": ("Ireland",), "fr": ("France",), "it": ("Italy",), "es": ("Spain",), "nl": ("Netherlands",),
     "be": ("Belgium",), "lu": ("Luxembourg",), "dk": ("Denmark",), "se": ("Sweden",), "no": ("Norway",),
     "fi": ("Finland",), "pl": ("Poland",), "pt": ("Portugal",), "us": ("USA", "United States"),
+    "cz": ("Czech Republic", "Czechia"), "gr": ("Greece",), "tr": ("Turkey", "Türkiye"), "ca": ("Canada",),
+    "au": ("Australia",), "jp": ("日本 / Japan", "Japan"), "br": ("Brazil",), "mx": ("Mexico",), "in": ("India",),
 }
+
+# Kodinerds IPTV (curated German list of free-to-air TV and radio streams); its entries are
+# grouped as "IPTV-DE" / "Radio-DE" (the codes are mostly ISO, with two exceptions)
+KODINERDS_TV_URL = "https://raw.githubusercontent.com/jnk22/kodinerds-iptv/master/iptv/clean/clean_tv.m3u"
+KODINERDS_RADIO_URL = "https://raw.githubusercontent.com/jnk22/kodinerds-iptv/master/iptv/clean/clean_radio.m3u"
+KODINERDS_CODES = {"sw": "se", "gb": "uk"}   # list code → code of TV_COUNTRIES
 
 # iptv-org categories offered in the TV page
 TV_CATEGORIES = {
@@ -79,9 +94,19 @@ class Station:
     user_agent: str = ""        # special request headers from the station list
     referrer: str = ""
     popularity: int = 0         # for sorting (clicks + votes on radio-browser)
-    # further streams of the same station from other lists ({url, user_agent, referrer});
-    # the player tries them in order when the main stream fails
+    source: str = ""            # list the entry comes from (radio-browser, iptv-org, Free-TV …)
+    # further streams of the same station ({url, user_agent, referrer}); the player tries
+    # them in order when the main stream fails
     alternatives: list = field(default_factory=list)
+    # all streams of the station (see group_stations): [{name, url, user_agent, referrer,
+    # source, codec, bitrate, tags}]; the first one is the station's own url
+    streams: list = field(default_factory=list)
+    key: str = ""               # stable ID of the station (default stream, hiding)
+
+    def stream_info(self) -> dict:
+        """This entry as one stream of a grouped station."""
+        return {"name": self.name, "url": self.url, "user_agent": self.user_agent, "referrer": self.referrer,
+                "source": self.source, "codec": self.codec, "bitrate": self.bitrate, "tags": self.tags}
 
     def to_dict(self) -> dict:
         """All fields as dict (JSON for the UI)."""
@@ -161,6 +186,7 @@ class RadioBrowser:
             bitrate=int(d.get("bitrate") or 0),
             uuid=d.get("stationuuid") or "",
             popularity=int(d.get("clickcount") or 0) + 10 * int(d.get("votes") or 0),
+            source="radio-browser",
         )
 
     def search(self, name: str = "", country: str = "", tag: str = "", limit: int = 200) -> list[Station]:
@@ -230,7 +256,7 @@ def looks_like_radio(name: str, url: str) -> bool:
     return bool(_RADIO_URL_RE.search(url) or _RADIO_NAME_RE.search(name))
 
 
-def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[Station]:
+def stations_from_m3u(text: str, kind: str = "tv", country: str = "", source: str = "") -> list[Station]:
     """Converts an IPTV M3U list into stations (radio entries in TV lists are re-labelled)."""
     result = []
     for e in parse_m3u(text):
@@ -250,6 +276,7 @@ def stations_from_m3u(text: str, kind: str = "tv", country: str = "") -> list[St
             epg_id=e.attrs.get("tvg-id", ""),
             user_agent=e.attrs.get("vlc:http-user-agent", "") or e.attrs.get("http-user-agent", ""),
             referrer=e.attrs.get("vlc:http-referrer", "") or e.attrs.get("http-referrer", ""),
+            source=source,
         ))
     return result
 
@@ -270,7 +297,7 @@ def m3u_epg_urls(text: str) -> list[str]:
 def fetch_iptv_org_country(code: str) -> list[Station]:
     """iptv-org list of a country."""
     text = _get(IPTV_COUNTRY_URL.format(code=code)).decode("utf-8", errors="replace")
-    return stations_from_m3u(text, "tv", code)
+    return stations_from_m3u(text, "tv", code, "iptv-org")
 
 
 def fetch_free_tv(code: str) -> list[Station]:
@@ -279,7 +306,7 @@ def fetch_free_tv(code: str) -> list[Station]:
     if not groups:
         return []
     text = _get(FREE_TV_URL).decode("utf-8", errors="replace")
-    return filter_free_tv(stations_from_m3u(text, "tv", code), groups)
+    return filter_free_tv(stations_from_m3u(text, "tv", code, "Free-TV"), groups)
 
 
 def filter_free_tv(stations: list[Station], groups: tuple[str, ...]) -> list[Station]:
@@ -288,29 +315,166 @@ def filter_free_tv(stations: list[Station], groups: tuple[str, ...]) -> list[Sta
     return [s for s in stations if s.group.split(";")[0].strip().lower() in wanted]
 
 
-def merge_stations(*lists: list[Station]) -> list[Station]:
-    """Merges station lists; each station appears once.
+def kodinerds_country(group: str) -> str:
+    """Country code of a Kodinerds group ("IPTV-DE" → "de", "Radio-UK" → "uk", "IPTV-SW" → "se")."""
+    code = group.split("-", 1)[-1].strip().lower() if "-" in group else ""
+    return KODINERDS_CODES.get(code, code)
 
-    The first stream of a station (in list order) is used; further streams of the same
-    station are kept as ``alternatives`` instead of being dropped, so the player can fall
-    back to them when the first one does not play (offline, geo-blocked …).
+
+def kodinerds_stations(text: str, kind: str) -> list[Station]:
+    """Entries of a Kodinerds list with the country taken from their group."""
+    stations = stations_from_m3u(text, kind, source="Kodinerds")
+    for st in stations:
+        st.kind = kind              # the radio list has no pictures, the TV list no pure radios
+        st.country = kodinerds_country(st.group)
+        st.tags = ""                # the group ("IPTV-DE") is no category
+    return stations
+
+
+def fetch_kodinerds(kind: str, code: str = "") -> list[Station]:
+    """Kodinerds TV or radio list, filtered by country code (all entries without code)."""
+    text = _get(KODINERDS_TV_URL if kind == "tv" else KODINERDS_RADIO_URL).decode("utf-8", errors="replace")
+    stations = kodinerds_stations(text, kind)
+    code = code.lower()
+    code = "uk" if code == "gb" else code
+    return [s for s in stations if s.country == code] if code else stations
+
+
+# --------------------------------------------------------------------------- grouping streams
+
+# Additions in names that only describe a stream, not the station: resolution "(720p)",
+# remarks "[Geo-blocked]", "[Not 24/7]" and a trailing quality word ("Das Erste HD")
+_STREAM_NOTE_RE = re.compile(r"\s*(\(\d{3,4}[pi]\)|\[[^\]]*\])")
+_TRAILING_QUALITY_RE = re.compile(r"\s+(hd|sd|fhd|uhd|4k)$", re.IGNORECASE)
+
+
+def display_name(name: str) -> str:
+    """Station name without stream remarks ("Das Erste HD (1080p) [Geo-blocked]" → "Das Erste")."""
+    clean = _STREAM_NOTE_RE.sub("", name).strip()
+    while True:
+        shorter = _TRAILING_QUALITY_RE.sub("", clean).strip()
+        if shorter == clean or not shorter:
+            return clean
+        clean = shorter
+
+
+def channel_id(epg_id: str) -> str:
+    """Channel part of a tvg-id ("WDRFernsehen.de@Koeln" → "wdrfernsehen.de").
+
+    iptv-org gives every feed of a channel (regions, languages, qualities) the same
+    channel ID with a different "@feed"; Kodinerds and Free-TV use the same IDs.
     """
-    by_name: dict[str, Station] = {}
-    seen_urls: set[str] = set()
+    return epg_id.split("@", 1)[0].strip().lower()
+
+
+def _country_key(country: str) -> str:
+    country = (country or "").strip().lower()
+    return "uk" if country == "gb" else country
+
+
+def _group_name(names: list[str]) -> str:
+    """Display name of a group: the words all its names share at the start, if there are
+    any ("WDR Aachen", "WDR Bonn" → "WDR"), otherwise the shortest name."""
+    clean = [display_name(n) for n in names if display_name(n)]
+    if not clean:
+        return names[0] if names else ""
+    tokens = [name_tokens(n) for n in clean]
+    common = 0
+    while all(len(t) > common for t in tokens) and len({t[common] for t in tokens}) == 1:
+        common += 1
+    shortest = min(clean, key=lambda n: (len(name_tokens(n)), len(n)))
+    if common == 0 or common >= len(name_tokens(shortest)):
+        return shortest
+    # the words of the shortest name that make up the common tokens
+    words, count = [], 0
+    for word in shortest.split():
+        if count >= common:
+            break
+        words.append(word)
+        count += len(name_tokens(word))
+    return " ".join(words).rstrip(" -–:,") or shortest
+
+
+def group_stations(*lists: list[Station]) -> list[Station]:
+    """Combines the entries of station lists into one station per station.
+
+    Two entries belong to the same station if
+
+    * their names are equal apart from spelling, quality and remarks ("ZDF HD (720p)" and
+      "ZDF") within the same country, or
+    * they carry the same channel ID (tvg-id without "@feed"): regional, language and
+      quality variants of one channel ("WDR Köln HD", "WDR Aachen HD").
+
+    Names alone never join different stations with a common prefix: "BBC One"/"BBC Two"
+    and "WDR 3"/"WDR 5" stay apart, their normalized names and channel IDs differ.
+    The streams keep the order of the lists (the first list wins as default stream); an
+    address listed twice for a station is kept once, and an entry that only repeats the
+    address of an earlier station under another name is left out.
+    """
+    entries = [st for lst in lists for st in lst if st.url]
+
+    # union-find over the entries, linked by name key and channel ID
+    parent = list(range(len(entries)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: dict[str, int] = {}
+    for i, st in enumerate(entries):
+        keys = []
+        name = normalize_name(st.name)
+        if name:
+            keys.append(f"n:{st.kind}:{_country_key(st.country)}:{name}")
+        cid = channel_id(st.epg_id)
+        if cid:
+            keys.append(f"i:{st.kind}:{cid}")
+        for k in keys:
+            if k in owner:
+                a, b = find(owner[k]), find(i)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)   # the earlier entry stays the root
+            else:
+                owner[k] = i
+
+    groups: dict[int, list[Station]] = {}
+    for i, st in enumerate(entries):
+        groups.setdefault(find(i), []).append(st)
+
     result = []
-    for lst in lists:
-        for st in lst:
-            key = normalize_name(st.name)
-            first = by_name.get(key)
-            if first is None:
-                if st.url in seen_urls:
-                    continue        # same stream under another name: list it only once
-                seen_urls.add(st.url)
-                by_name[key] = st
-                result.append(st)
-            elif st.url != first.url and all(a["url"] != st.url for a in first.alternatives):
-                first.alternatives.append({"url": st.url, "user_agent": st.user_agent, "referrer": st.referrer})
+    seen_urls: set[str] = set()
+    for members in groups.values():   # dicts keep insertion order: order of first appearance
+        # an address listed twice for a station is kept once; a station whose addresses all
+        # belong to stations before it is the same stream under another name: dropped
+        unique = list({m.url: m for m in reversed(members)}.values())[::-1]
+        if all(m.url in seen_urls for m in unique):
+            continue
+        seen_urls.update(m.url for m in unique)
+        members = unique
+        first = members[0]
+        ids = sorted({channel_id(m.epg_id) for m in members if channel_id(m.epg_id)})
+        names = sorted({normalize_name(m.name) for m in members if normalize_name(m.name)})
+        key = f"{first.kind}:" + (f"id:{ids[0]}" if ids else f"{_country_key(first.country)}:{names[0] if names else first.url}")
+        station = Station(
+            name=_group_name([m.name for m in members]), url=first.url, kind=first.kind,
+            country=next((m.country for m in members if m.country), ""),
+            tags=first.tags, logo=next((m.logo for m in members if m.logo), ""),
+            codec=first.codec, bitrate=first.bitrate, uuid=first.uuid,
+            group=first.group, epg_id=next((m.epg_id for m in members if m.epg_id), ""),
+            user_agent=first.user_agent, referrer=first.referrer,
+            popularity=max(m.popularity for m in members), source=first.source,
+            streams=[m.stream_info() for m in members], key=key,
+        )
+        station.alternatives = [{"url": m.url, "user_agent": m.user_agent, "referrer": m.referrer}
+                                for m in members[1:]]
+        result.append(station)
     return result
+
+
+# Older name, kept for callers that only want one entry per station
+merge_stations = group_stations
 
 
 # Stations missing from the lists whose streams may be reachable with the same scheme as
@@ -350,7 +514,7 @@ def probe_candidates(code: str, present: list[Station], get=None) -> list[Statio
         name, epg_id, urls = cand
         for url in urls:
             if _is_playlist(url, get):
-                return Station(name=name, url=url, kind="tv", country=code, epg_id=epg_id, uuid=epg_id,
+                return Station(name=name, url=url, kind="tv", country=code, epg_id=epg_id, uuid=epg_id, source="Weiterverbreitung",
                                tags="Weiterverbreitung")
         return None
 
@@ -359,22 +523,22 @@ def probe_candidates(code: str, present: list[Station], get=None) -> list[Statio
 
 
 def fetch_tv_country(code: str) -> list[Station]:
-    """iptv-org country list, merged with the curated Free-TV list (if reachable).
+    """iptv-org country list, grouped with the Free-TV and Kodinerds lists (if reachable).
 
-    iptv-org comes first (as in the first versions): for stations in both lists its stream
-    is played; the Free-TV stream – often only released for the home country – is kept
-    as an alternative.
+    iptv-org comes first (as in the first versions): for stations in several lists its
+    stream is the default; the streams of the other lists – Free-TV often only has
+    addresses released for the home country – follow as further streams of the station.
     """
     lists, errors = [], []
-    for fetch in (fetch_iptv_org_country, fetch_free_tv):
+    for fetch in (fetch_iptv_org_country, fetch_free_tv, lambda c: fetch_kodinerds("tv", c)):
         try:
             lists.append(fetch(code))
         except Exception as exc:  # one source may fail
             errors.append(exc)
     if not lists:
         raise errors[0]
-    stations = merge_stations(*lists)
-    stations += probe_candidates(code, stations)
+    candidates = probe_candidates(code, [st for lst in lists for st in lst])
+    stations = group_stations(*lists, candidates)
     stations.sort(key=lambda s: s.name.lower())
     return stations
 
@@ -382,7 +546,7 @@ def fetch_tv_country(code: str) -> list[Station]:
 def fetch_tv_category(code: str) -> list[Station]:
     """iptv-org list of a category (news, music …)."""
     text = _get(IPTV_CATEGORY_URL.format(code=code)).decode("utf-8", errors="replace")
-    stations = merge_stations(stations_from_m3u(text, "tv"))
+    stations = group_stations(stations_from_m3u(text, "tv", source="iptv-org"))
     stations.sort(key=lambda s: s.name.lower())
     return stations
 
@@ -390,7 +554,7 @@ def fetch_tv_category(code: str) -> list[Station]:
 def fetch_m3u_url(url: str, kind: str = "tv") -> tuple[list[Station], list[str]]:
     """Loads an M3U list; returns its stations and the EPG addresses given in it."""
     text = _get(url).decode("utf-8", errors="replace")
-    return merge_stations(stations_from_m3u(text, kind)), m3u_epg_urls(text)
+    return group_stations(stations_from_m3u(text, kind, source="M3U")), m3u_epg_urls(text)
 
 
 # --------------------------------------------------------------------------- comparing names
@@ -399,7 +563,9 @@ def fetch_m3u_url(url: str, kind: str = "tv") -> tuple[list[Station], list[str]]
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "é": "e", "è": "e", "á": "a",
                           "í": "i", "ó": "o", "ú": "u", "ñ": "n"})
 # Quality suffixes and bracketed additions that do not identify a station
-_QUALITY_RE = re.compile(r"\b(hd|sd|fhd|uhd|4k|720p|1080p|\(\d+p\)|\[.*?\]|\(.*?\))", re.IGNORECASE)
+# (only remarks in square brackets and resolutions in parentheses: "(Berlin)" in
+# "Radio X (Berlin)" names a different station than "Radio X (München)")
+_QUALITY_RE = re.compile(r"\[.*?\]|\(\s*\d{3,4}[pi]\s*\)|\b(hd|sd|fhd|uhd|4k|720p|1080p)\b", re.IGNORECASE)
 
 
 def name_tokens(name: str) -> list[str]:
@@ -526,7 +692,7 @@ def fetch_collection(radio: RadioBrowser, col: Collection, workers: int = 6) -> 
         named = [st for st in pool.map(by_name, col.names) if st is not None]
         tagged = [st for lst in pool.map(by_tag, col.tags) for st in lst]
     tagged.sort(key=lambda st: -st.popularity)
-    stations = merge_stations(named, tagged)
+    stations = group_stations(named, tagged)
     for st in stations:
         st.group = col.label
     if not stations and errors:
@@ -560,7 +726,7 @@ def fetch_srg_livestreams(get=_get) -> list[Station]:
             stations.append(Station(
                 name=media.get("title") or urn, url=f"srg:{urn}", kind="tv", country="ch",
                 logo=media.get("imageUrl", ""), tags=f"{label}, SRG SSR, nur in der Schweiz",
-                group=label, epg_id=media.get("title", ""),
+                group=label, epg_id=media.get("title", ""), source="SRG SSR",
             ))
     if not stations and errors:
         raise ConnectionError(f"SRG-Schnittstelle nicht erreichbar: {errors[0]}")

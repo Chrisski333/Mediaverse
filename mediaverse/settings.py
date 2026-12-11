@@ -38,9 +38,19 @@ DEFAULTS: dict[str, Any] = {
     "musicbrainz_lookup": True,  # look up CD metadata automatically when a CD is read
     "radio_favorites": [],      # list of station dicts (see streams.Station.to_dict)
     "tv_favorites": [],
+    # Grouped stations (see streams.group_stations), identified by their "key":
+    "station_defaults": {},     # station key → URL of the stream played by default
+    "hidden_stations": [],      # [{key, name, kind}] – not shown in the station lists
+    "hidden_streams": [],       # [{key, station, name, url, kind}] – single hidden streams
     "tv_country": "de",         # last selected country of the TV page
     "epg_enabled": True,        # load the electronic programme guide (XMLTV)
     "record_folder": str(default_video_dir() / "Mediaverse Mitschnitte"),
+    # Converting ("Konvertieren" page): last used choices; empty folder = next to the source
+    "convert_profile": "mp3",
+    "convert_quality": "medium",
+    "convert_height": "",
+    "convert_folder": "",
+    "convert_add_to_library": False,
     "download_folder": str(default_video_dir() / "Mediaverse Downloads"),
     "download_add_to_library": True,
     "epg_sources": [],          # additional XMLTV URLs entered by the user

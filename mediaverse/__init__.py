@@ -7,7 +7,7 @@ as a child process and talks to it over a local HTTP API.
 
 # Single source of truth for the backend version. Keep it in sync with
 # ``package.json`` (Electron app) and ``pyproject.toml`` (Python package).
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 # Human-readable product name (window titles, log messages, HTTP user agent).
 APP_NAME = "Mediaverse"

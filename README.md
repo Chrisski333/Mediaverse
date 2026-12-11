@@ -40,21 +40,33 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
    standardmäßig wie der Titel (`Interpret/Album/Titel.mp3`); die Vorlage ist änderbar, unzulässige
    Zeichen werden automatisch entfernt bzw. durch Leerzeichen ersetzt. Enthält die verwendete libmpv keine CD-Unterstützung
    (z. B. unter Windows), liest Mediaverse die Audiodaten selbst vom Laufwerk.
-4. **Mediathek** für Ordner auf dem eigenen Computer: *Titel*, *Alben*, *Interpreten*,
-   *Videos* (mit Vorschaubildern), *Zuletzt hinzugefügt*, Suche, Sortierung, Wiedergabezähler,
-   eigene Wiedergabelisten mit M3U-Export.
-5. **Radio und Fernsehen** über frei zugängliche Streams:
-   * Radio: über 40 000 Sender aus dem freien Verzeichnis [radio-browser.info](https://www.radio-browser.info),
-     filterbar nach Land, Genre und Name, mit Anzeige des laufenden Titels. Dazu Sammlungen:
+4. **Mediathek** für Ordner auf dem eigenen Computer, aufgeteilt in **Audio** (*Titel*, *Alben*,
+   *Interpreten*, *Zuletzt hinzugefügt*) und **Video** (*Alle Videos* mit Vorschaubildern,
+   *Zuletzt hinzugefügt*); Suche, Sortierung, Wiedergabezähler, eigene Wiedergabelisten mit M3U-Export.
+5. **Konvertieren** von Audio- und Videodateien mit ffmpeg: nach MP3, M4A (AAC), Ogg Vorbis, Opus,
+   FLAC und WAV (bei Videos wird der Ton extrahiert) sowie nach MP4 (H.264 oder H.265), MKV und
+   WebM, wahlweise verkleinert auf 2160p/1080p/720p/480p, in drei Qualitätsstufen. „Nur Container
+   wechseln“ packt Videos ohne Neukodierung nach MP4/MKV um. Dateien kommen per Dialog, Drag & Drop
+   oder „Konvertieren …“ im Kontextmenü der Mediathek; Aufträge laufen nacheinander im Hintergrund.
+6. **Radio und Fernsehen** über frei zugängliche Streams:
+   * Radio: über 40 000 Sender aus dem freien Verzeichnis [radio-browser.info](https://www.radio-browser.info)
+     und der [Kodinerds-Liste](https://github.com/jnk22/kodinerds-iptv), filterbar nach Land, Genre und Name, mit Anzeige des laufenden Titels. Dazu Sammlungen:
      Hochschulradios (z. B. Radio Q), Lokalradios NRW (z. B. Antenne Münster), Landes- und
      Regionalprogramme, Irland, Vereinigtes Königreich sowie Studentenradios UK & Irland.
    * TV: frei empfangbare Live-Streams nach Land oder Kategorie aus den öffentlichen Listen von
-     [Free-TV](https://github.com/Free-TV/IPTV) und [iptv-org](https://github.com/iptv-org/iptv),
+     [iptv-org](https://github.com/iptv-org/iptv), [Free-TV](https://github.com/Free-TV/IPTV) und
+     [Kodinerds](https://github.com/jnk22/kodinerds-iptv),
      dazu die offiziellen Livestreams der SRG (SRF, RTS, RSI – nur in der Schweiz) und SAT.1 (sofern der
      Stream des Weiterverbreiters erreichbar ist); eigene M3U-Listen
-     und Sender-URLs möglich. Steht ein Sender in mehreren Listen (oder mehrfach in einer), hat die
-     iptv-org-Adresse Vorrang; die übrigen Adressen dienen als **Ersatz-Streams**, auf die Mediaverse
-     automatisch umschaltet, wenn ein Stream nicht läuft. Radiosender, die in diesen Listen auftauchen, werden erkannt und
+     und Sender-URLs möglich.
+   * **Ein Eintrag pro Sender:** Alle Streams eines Senders – aus verschiedenen Listen, in
+     verschiedenen Qualitäten oder als regionale Varianten (z. B. die WDR-Lokalzeiten) – stehen unter
+     einem Eintrag, der sich aufklappen lässt. Zusammengefasst wird nur, was wirklich zusammengehört:
+     gleicher Name abgesehen von Qualitätsangaben wie „HD“ oder „(720p)“ im selben Land, oder dieselbe
+     Kanal-ID der Senderlisten; BBC One/BBC Two oder WDR 3/WDR 5 bleiben getrennt. Ein Klick spielt
+     den **Standard-Stream** (wählbar im Kontextmenü, mit Häkchen markiert); läuft er nicht, schaltet
+     Mediaverse automatisch auf die übrigen Streams um. Sender und einzelne Streams lassen sich
+     **ausblenden** und unter Einstellungen → **Sender** wieder einblenden. Radiosender, die in diesen Listen auftauchen, werden erkannt und
      standardmäßig ausgeblendet („Radiosender anzeigen“); Streams ohne Bild laufen automatisch
      über die Audio-Wiedergabe.
    * **Mitschnitte** von Radio- und TV-Sendern ohne Qualitätsverlust (Taste R), auch mehrere
@@ -63,7 +75,7 @@ Disc-Wiedergabe, CDs rippen) und an Apple Music (Seitenleiste, Cover-Raster, gro
      in der Wiedergabe und eine Programmübersicht. Standardquellen für DE, AT, CH, UK und IE
      (epgshare01), EPG-Adressen aus M3U-Listen (`x-tvg-url`) und eigene Quellen.
    * Favoriten für Radio- und TV-Sender.
-6. **Mediatheken & Portale:** über 40 Angebote, nach Regionen geordnet –
+7. **Mediatheken & Portale:** über 40 Angebote, nach Regionen geordnet –
    * International: YouTube, **Twitch** (Livestreams, Videos, Clips), Dailymotion, Vimeo, Kick, Internet
      Archive, PeerTube, SoundCloud, Mixcloud
    * Deutschland: ARD Mediathek, ZDF Mediathek, ARD Sounds, 3sat, ARTE, phoenix, KiKA
@@ -126,7 +138,7 @@ renderer/            Oberfläche: index.html, css/, js/ (Player, Seiten, Baustei
 mediaverse/core/     Mediathek, Laufwerke, CD/MusicBrainz, CD-Sektorleser, Rippen, Radio/TV, EPG,
                      Portale und Suche
 assets/              App-Symbol (icon.svg als Quelle, icon.png für die Pakete)
-mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse und Live-Umwandlung
+mediaverse/server/   HTTP-API, Audio-Engine, Video-Analyse, Live-Umwandlung und Konvertieren
 packaging/           PyInstaller-Build des Backends
 tests/               pytest (Backend) und tests/e2e/smoke.js (Electron-App mit Playwright)
 ```
@@ -214,7 +226,8 @@ Die Pakete sind nicht signiert; macOS und Windows zeigen beim ersten Start daher
 | Strg/⌘ + O / U | Datei / Stream-URL öffnen |
 | Strg/⌘ + F | Suchen |
 | F5 | Mediathek aktualisieren |
-| Strg/⌘ + 1 … 6 | Wiedergabe, Mediathek, Disc, Radio, Fernsehen, Mediatheken & Portale |
+| Strg/⌘ + 1 … 8 | Wiedergabe, Audio, Video, Disc, Konvertieren, Radio, Fernsehen, Mediatheken & Portale |
+| → / ← (Senderliste) | Streams eines Senders auf-/zuklappen |
 
 Medientasten der Tastatur werden ebenfalls unterstützt. Dateien, Ordner und URLs können beim
 Start übergeben oder ins Fenster gezogen werden.

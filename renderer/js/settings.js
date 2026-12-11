@@ -1,7 +1,7 @@
 // Settings dialog.
 //
 // One dialog with tabs (library folders, appearance, CD ripping, programme guide,
-// recordings). Form fields are bound to setting keys via data-k attributes; on
+// recordings, hidden stations). Form fields are bound to setting keys via data-k attributes; on
 // "Übernehmen" (apply) all values are collected and sent to the backend at once.
 import * as api from './api.js';
 import { modal } from './components.js';
@@ -16,10 +16,26 @@ export async function openSettings(ctx) {
   const st = ctx.state;
   const s = st.settings;
   const folders = [...(s.library_folders || [])];
+  // hidden stations/streams (see pages/streams.js); removed entries are shown again
+  const hiddenStations = [...(s.hidden_stations || [])];
+  const hiddenStreams = [...(s.hidden_streams || [])];
+  let defaults = { ...(s.station_defaults || {}) };
   const body = h(`<div>
     <div class="tabs" style="padding:0 0 8px">
       <button class="tab active" data-t="lib">Mediathek</button><button class="tab" data-t="play">Darstellung &amp; Sprache</button>
-      <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button><button class="tab" data-t="rec">Mitschnitte &amp; Downloads</button></div>
+      <button class="tab" data-t="rip">CD rippen</button><button class="tab" data-t="epg">Programmführer</button><button class="tab" data-t="rec">Mitschnitte &amp; Downloads</button>
+      <button class="tab" data-t="stations">Sender</button></div>
+    <div data-p="stations" hidden>
+      <p class="hint">Ausgeblendete Sender und Streams erscheinen nicht in den Senderlisten von Radio und Fernsehen.
+        Ausblenden lassen sie sich dort über das Kontextmenü (rechte Maustaste).</p>
+      <label class="field">Ausgeblendete Sender</label>
+      <div class="hidden-list" data-l="stations"></div>
+      <label class="field">Ausgeblendete Streams</label>
+      <div class="hidden-list" data-l="streams"></div>
+      <div class="actions" style="justify-content:flex-start;margin-top:12px">
+        <button class="btn" data-a="show-all">Alle wieder anzeigen</button>
+        <button class="btn" data-a="reset-defaults">Standard-Streams zurücksetzen (<span class="def-count"></span>)</button></div>
+    </div>
     <div data-p="lib">
       <p class="hint">Diese Ordner werden nach Musik und Videos durchsucht:</p>
       <div class="folder-list"></div>
@@ -82,6 +98,21 @@ export async function openSettings(ctx) {
       || '<p class="hint" style="padding:8px">Noch keine Ordner.</p>';
   };
   renderFolders();
+  // Lists of hidden stations and streams, each entry with a "show again" button
+  const kindLabel = (k) => (k === 'tv' ? 'Fernsehen' : 'Radio');
+  const renderHidden = () => {
+    body.querySelector('[data-l="stations"]').innerHTML = hiddenStations.map((x, i) => `<div class="list-item">
+      ${icon(x.kind === 'tv' ? 'tv' : 'radio')}<span>${esc(x.name)} <span class="hint">· ${kindLabel(x.kind)}</span></span>
+      <button class="btn small" data-unhide-station="${i}">Wieder anzeigen</button></div>`).join('')
+      || '<p class="hint" style="padding:8px">Keine ausgeblendeten Sender.</p>';
+    body.querySelector('[data-l="streams"]').innerHTML = hiddenStreams.map((x, i) => `<div class="list-item">
+      ${icon(x.kind === 'tv' ? 'tv' : 'radio')}<span>${esc(x.station)}: ${esc(x.name)}
+      <span class="hint" title="${esc(x.url)}">· ${kindLabel(x.kind)}</span></span>
+      <button class="btn small" data-unhide-stream="${i}">Wieder anzeigen</button></div>`).join('')
+      || '<p class="hint" style="padding:8px">Keine ausgeblendeten Streams.</p>';
+    body.querySelector('.def-count').textContent = Object.keys(defaults).length;
+  };
+  renderHidden();
   list.addEventListener('click', (e) => { const it = e.target.closest('[data-i]'); if (it) { selected = Number(it.dataset.i); renderFolders(); } });
   // Fill the form fields from the current settings (lists as one entry per line)
   for (const el of body.querySelectorAll('[data-k]')) {
@@ -97,7 +128,15 @@ export async function openSettings(ctx) {
       for (const b of body.querySelectorAll('.tab')) b.classList.toggle('active', b.dataset.t === t);
       for (const p of body.querySelectorAll('[data-p]')) p.hidden = p.dataset.p !== t;
     }
+    const un = e.target.closest('[data-unhide-station], [data-unhide-stream]');
+    if (un) {
+      if (un.dataset.unhideStation != null) hiddenStations.splice(Number(un.dataset.unhideStation), 1);
+      else hiddenStreams.splice(Number(un.dataset.unhideStream), 1);
+      renderHidden();
+    }
     const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'show-all') { hiddenStations.length = 0; hiddenStreams.length = 0; renderHidden(); }
+    if (a === 'reset-defaults') { defaults = {}; renderHidden(); }
     if (a === 'add') {
       const paths = await window.native.openDialog({ directory: true, title: 'Ordner zur Mediathek hinzufügen' });
       for (const p of paths) if (!folders.includes(p)) folders.push(p);
@@ -126,7 +165,8 @@ export async function openSettings(ctx) {
       label: 'Übernehmen', primary: true,
       // Collect all fields; EPG sources: only http(s) addresses, separated by whitespace
       collect: (b) => {
-        const values = { library_folders: folders };
+        const values = { library_folders: folders, hidden_stations: hiddenStations, hidden_streams: hiddenStreams,
+          station_defaults: defaults };
         for (const el of b.querySelectorAll('[data-k]')) {
           if (el.type === 'checkbox') values[el.dataset.k] = el.checked;
           else if (el.dataset.k === 'epg_sources') values.epg_sources = el.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u));
@@ -143,4 +183,5 @@ export async function openSettings(ctx) {
   Object.assign(ctx.state, newState);
   ctx.applyTheme();
   ctx.refreshLibrary();
+  ctx.refreshStations?.();
 }

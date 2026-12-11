@@ -41,13 +41,16 @@ document.addEventListener('error', (e) => {
 // onContext(selectedRows, indices, event) – context menu
 // isPlaying(row)                   – marks the row that is currently playing
 export class VirtualTable {
-  constructor({ columns, rowHeight = 32, onActivate, onContext, isPlaying, sortable = true, className = '' }) {
+  constructor({ columns, rowHeight = 32, onActivate, onContext, isPlaying, sortable = true, className = '', parentOf = null }) {
     this.columns = columns;
     this.rowHeight = rowHeight;
     this.onActivate = onActivate;
     this.onContext = onContext;
     this.isPlaying = isPlaying || (() => false);
     this.sortable = sortable;
+    // Tree rows (e.g. the streams below an expanded station): parentOf(row) returns the
+    // row a child belongs to; sorting then moves children together with their parent.
+    this.parentOf = parentOf;
     this.rows = [];
     this.selection = new Set();   // indices of selected rows
     this.anchor = null;           // start of a Shift selection / keyboard cursor
@@ -77,7 +80,7 @@ export class VirtualTable {
     this.body.addEventListener('mousedown', (e) => this.onMouse(e));
     this.body.addEventListener('dblclick', (e) => {
       const i = this.indexFromEvent(e);
-      if (i != null && this.onActivate && !e.target.closest('input')) this.onActivate(this.rows, i);
+      if (i != null && this.onActivate && !e.target.closest('input, button')) this.onActivate(this.rows, i);
     });
     this.body.addEventListener('contextmenu', (e) => {
       const i = this.indexFromEvent(e);
@@ -106,13 +109,26 @@ export class VirtualTable {
     if (!col) return;
     const val = col.sort || ((r) => r[col.key]);
     const dir = this.sortDesc ? -1 : 1;
-    this.rows.sort((a, b) => {
+    const compare = (a, b) => {
       const va = val(a); const vb = val(b);
       if (va == null || va === '') return 1;
       if (vb == null || vb === '') return -1;
       if (typeof va === 'string') return va.localeCompare(vb, 'de', { sensitivity: 'base', numeric: true }) * dir;
       return (va - vb) * dir;
-    });
+    };
+    if (this.parentOf) {
+      // sort the top-level rows only; children follow their parent in their own order
+      const children = new Map();
+      const top = [];
+      for (const r of this.rows) {
+        const p = this.parentOf(r);
+        if (p) { if (!children.has(p)) children.set(p, []); children.get(p).push(r); } else top.push(r);
+      }
+      top.sort(compare);
+      this.rows = top.flatMap((r) => [r, ...(children.get(r) || [])]);
+    } else {
+      this.rows.sort(compare);
+    }
     for (const d of this.head.children) {
       d.classList.toggle('sorted', d.dataset.key === this.sortKey);
       d.classList.toggle('desc', d.dataset.key === this.sortKey && this.sortDesc);

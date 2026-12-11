@@ -389,6 +389,47 @@ ${base}/nurton.m3u8
       return document.querySelector('.pb-title').textContent === 'Ersatzkanal' && v && v.videoWidth > 0 && v.currentTime > 1;
     }, null, { timeout: 120000 });
     check(true, 'Fällt der Stream aus, läuft automatisch der Ersatz-Stream des Senders');
+    await win.click('#playerbar [data-a="stop"]');
+
+    console.log('Zusammengefasste Sender');
+    await nav('tv');
+    const tvRow = (text) => `#content > .page:not([hidden]) .vtable .row:has-text("${text}")`;
+    await win.click(`${tvRow('Ersatzkanal')} [data-exp]`);
+    await win.waitForFunction(() => document.querySelectorAll('#content > .page:not([hidden]) .vtable .row .stream-row').length === 2);
+    const streamRows = await win.$$eval('#content > .page:not([hidden]) .vtable .row .stream-row', (els) => els.map((e) => e.textContent.trim()));
+    check(streamRows[0].startsWith('Stream 1') && streamRows[1].startsWith('Ersatzkanal HD'),
+      `Sender aufgeklappt: alle Streams sichtbar (${streamRows.join(' | ')})`);
+    // the second (working) stream becomes the default via the context menu
+    await win.click('#content > .page:not([hidden]) .vtable .row:has(.stream-row:has-text("Ersatzkanal HD"))', { button: 'right' });
+    await win.click('.menu .mi:has-text("Als Standard-Stream festlegen")');
+    await win.waitForSelector('#content > .page:not([hidden]) .vtable .row .stream-row.default:has-text("Ersatzkanal HD")');
+    check(await win.$('#content > .page:not([hidden]) .stream-row.default .default-mark .icon') !== null,
+      'Standard-Stream ist mit einem Symbol gekennzeichnet');
+    await shot('11d-tv-streams');
+    await win.dblclick(`${tvRow('Ersatzkanal')} .c-name:has([data-exp])`);
+    await win.waitForFunction(() => {
+      const v = document.querySelector('.np-video video');
+      return document.querySelector('.pb-title').textContent === 'Ersatzkanal' && v && v.videoWidth > 0 && v.currentTime > 1;
+    }, null, { timeout: 20000 });
+    check(true, 'Klick auf den Sender spielt sofort den Standard-Stream');
+    await win.click('#playerbar [data-a="stop"]');
+    // hide a station; it reappears after removing it from the list in Settings → Sender
+    await nav('tv');
+    await win.click(tvRow('Ohne Programm'), { button: 'right' });
+    await win.click('.menu .mi:has-text("Sender ausblenden")');
+    await win.waitForFunction(() => ![...document.querySelectorAll('#content > .page:not([hidden]) .vtable .row')]
+      .some((r) => r.textContent.includes('Ohne Programm')));
+    check(true, 'Sender über das Kontextmenü ausgeblendet');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'settings'));
+    await win.click('.modal .tab[data-t="stations"]');
+    const hiddenText = await win.textContent('.modal [data-l="stations"]');
+    check(hiddenText.includes('Ohne Programm'), 'Einstellungen → Sender listet den ausgeblendeten Sender');
+    await shot('13b-einstellungen-sender');
+    await win.click('.modal [data-unhide-station="0"]');
+    await win.click('.modal .btn.primary');
+    await win.waitForFunction(() => [...document.querySelectorAll('#content > .page:not([hidden]) .vtable .row')]
+      .some((r) => r.textContent.includes('Ohne Programm')));
+    check(true, 'Ausgeblendeter Sender wird wieder angezeigt');
 
     console.log('Radiosender in TV-Listen');
     await nav('tv');
@@ -430,7 +471,7 @@ ${base}/nurton.m3u8
     await win.dblclick('#content > .page:not([hidden]) .vtable .row:has-text("Test Eins") .c-name');
     await win.waitForFunction(() => {
       const v = document.querySelector('.np-video video');
-      return document.querySelector('.pb-title').textContent === 'Test Eins HD' && v.currentTime > 1;
+      return document.querySelector('.pb-title').textContent === 'Test Eins' && v.currentTime > 1;
     }, null, { timeout: 60000 });
     await win.waitForTimeout(1000);
     check(await win.evaluate(() => !!document.pictureInPictureElement), 'Bild-in-Bild bleibt beim Senderwechsel offen');
@@ -613,6 +654,23 @@ ${base}/nurton.m3u8
     await nav('tv');
     await win.waitForTimeout(4000);
     await shot('11-tv');
+
+    console.log('Video-Bereich und Konvertieren');
+    await nav('recent-videos');
+    await win.waitForSelector('#content > .page:not([hidden]) .grid.wide .card');
+    check(true, 'Video → Zuletzt hinzugefügt');
+    await nav('songs');
+    await win.click('#content > .page:not([hidden]) .vtable .row[data-i="0"]', { button: 'right' });
+    await win.click('.menu .mi:has-text("Konvertieren")');
+    await win.waitForSelector('#content > .page:not([hidden]) .convert .file-list .list-item');
+    const convDir = path.join(tmp, 'umgewandelt');
+    await win.selectOption('[data-o="profile"]', 'flac');
+    await win.fill('[data-o="folder"]', convDir);
+    await shot('14-konvertieren');
+    await win.click('.convert [data-a="start"]');
+    await win.waitForSelector('.convert .job.done', { timeout: 60000 });
+    const converted = fs.readdirSync(convDir).filter((f) => f.endsWith('.flac'));
+    check(converted.length === 1, `Datei nach FLAC umgewandelt (${converted.join(', ')})`);
 
     console.log('Wiedergabeliste');
     await nav('songs');

@@ -9,6 +9,7 @@ on the ``EventBus`` (delivered to the UI via server-sent events).
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import sys
 import threading
@@ -30,10 +31,13 @@ from mediaverse.core.ripper import FORMATS, QUALITY_LABELS, RipCancelled, build_
 from mediaverse.paths import cover_cache_dir, data_dir
 from mediaverse.server.audio import AudioEngine
 from mediaverse.server.events import EventBus
+from mediaverse.server.converter import Converter
 from mediaverse.server.downloader import Downloader
 from mediaverse.server.recorder import Recorder
 from mediaverse.server.video import TranscodeSessions, probe, thumbnail
 from mediaverse.settings import DEFAULTS, Settings
+
+log = logging.getLogger("mediaverse.api")
 
 
 class ApiError(Exception):
@@ -132,6 +136,7 @@ class Api:
         self.epg = EpgStore(data_dir() / "epg")
         self.recorder = Recorder(self.bus, settings, library)
         self.downloads = Downloader(self.bus, settings, library)
+        self.converter = Converter(self.bus, library)
         self.epg_playlist_urls: list[str] = []   # EPG addresses from loaded M3U lists
         # Station lists of the DAB+/DVB-T2 support removed in 0.6.0
         for leftover in ("dab.json", "dvb.json", "channels.conf"):
@@ -455,16 +460,42 @@ class Api:
 
     # ------------------------------------------------------------------ radio & TV
 
+    def _kodinerds_radio(self) -> list:
+        """The Kodinerds radio list (kept in memory for 6 hours; empty if unreachable)."""
+        cached = getattr(self, "_kn_radio", None)
+        if cached and time.time() - cached[0] < 6 * 3600:
+            return cached[1]
+        try:
+            stations = streams.fetch_kodinerds("radio")
+        except Exception as exc:  # the radio page still works with radio-browser alone
+            log.info("Kodinerds-Radioliste nicht erreichbar: %s", exc)
+            return cached[1] if cached else []
+        self._kn_radio = (time.time(), stations)
+        return stations
+
     def radio_search(self, name: str = "", country: str = "", tag: str = "") -> list[dict]:
-        """Radio stations by search, or the most popular ones without search terms."""
+        """Radio stations by search, or the most popular ones without search terms.
+
+        Results of radio-browser are completed with the matching stations of the Kodinerds
+        list; all streams of a station are grouped into one entry (radio-browser often
+        lists a station several times, e.g. with different bit rates).
+        """
+        extra = []
+        if not tag:   # Kodinerds has no genres
+            code = "uk" if country.lower() == "gb" else country.lower()
+            needle = streams.normalize_name(name)
+            extra = [st for st in self._kodinerds_radio()
+                     if (not code or st.country == code) and (not needle or needle in streams.normalize_name(st.name))]
         try:
             if not name and not tag:
                 result = self.radio.top(150, country)
             else:
                 result = self.radio.search(name=name, country=country, tag=tag)
         except Exception as exc:
-            raise ApiError(str(exc), 502) from exc
-        return [s.to_dict() for s in result]
+            if not extra:
+                raise ApiError(str(exc), 502) from exc
+            result = []
+        return [s.to_dict() for s in streams.group_stations(result, extra)]
 
     def radio_collections(self) -> list[dict]:
         """Available station collections."""
@@ -565,6 +596,20 @@ class Api:
         except (RuntimeError, ValueError, OSError) as exc:
             raise ApiError(str(exc)) from exc
 
+    def convert_start(self, paths: list[str], profile: str, quality: str = "medium", height: str = "",
+                      folder: str = "", add_to_library: bool = False) -> list[dict]:
+        """Queues the conversion of files into another format (see server/converter.py)."""
+        try:
+            return self.converter.start(paths, profile, quality, height, folder, add_to_library)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise ApiError(str(exc)) from exc
+
+    def convert_cancel(self, job_id: str) -> dict:
+        try:
+            return self.converter.cancel(job_id)
+        except KeyError as exc:
+            raise ApiError("Unbekannte Umwandlung", 404) from exc
+
     def download_cancel(self, job_id: str) -> dict:
         try:
             return self.downloads.cancel(job_id)
@@ -615,6 +660,7 @@ class Api:
         """Stops everything running in the background (on exit)."""
         self.recorder.stop_all()
         self.downloads.cancel_all()
+        self.converter.cancel_all()
         self.sessions.stop_all()
         self.rip_cancel()
         self.audio.shutdown()
